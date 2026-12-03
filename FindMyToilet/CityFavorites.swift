@@ -17,6 +17,7 @@ struct SavedCityPlace: Codable, Identifiable, Equatable {
     var isNonstop: Bool? = nil
     var hours: [OpeningInterval]? = nil
     var phoneNumber: String? = nil
+    var features: [String: String]? = nil
 
     init(place: CityPlace, savedAt: Date = .now) {
         id = Self.identifier(for: place)
@@ -32,7 +33,10 @@ struct SavedCityPlace: Codable, Identifiable, Equatable {
         notes = String(place.notes.prefix(500))
         isNonstop = place.isNonstop
         hours = place.hours
-        phoneNumber = place.phoneNumber ?? place.item.phoneNumber
+        phoneNumber = place.features?["phone"] ?? place.phoneNumber ?? place.item.phoneNumber
+        features = place.features
+        // Favorites have an 8 KiB server limit. Keep the place saveable if optional details are large.
+        if let encoded = try? JSONEncoder().encode(self), encoded.count > 7000 { features = nil }
     }
     static func identifier(for place: CityPlace) -> String {
         if let savedID = place.savedFavoriteID { return savedID }
@@ -77,13 +81,14 @@ struct SavedCityPlace: Codable, Identifiable, Equatable {
             && CLLocationCoordinate2DIsValid(.init(latitude: latitude, longitude: longitude))
             && (website == nil || Self.safeWebsite(website) != nil)
             && (hours.map(OpeningSchedule.isValid) ?? true)
+            && (features.map { PlaceFeatures.isValid($0, category: category) } ?? true)
     }
     var place: CityPlace {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: latitude, longitude: longitude)))
         item.name = name
         item.url = website.flatMap(URL.init(string:))
         return CityPlace(item: item, category: category, savedAddress: address, savedFavoriteID: id,
-                         source: source ?? .appleMaps, sourceID: sourceID, notes: notes ?? "", isNonstop: isNonstop, hours: hours, phoneNumber: phoneNumber)
+                         source: source ?? .appleMaps, sourceID: sourceID, notes: notes ?? "", isNonstop: isNonstop, hours: hours, phoneNumber: phoneNumber, features: features)
     }
 }
 

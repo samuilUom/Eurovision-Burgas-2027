@@ -3,12 +3,14 @@ import MapKit
 
 /// Keeps a single native map alive while category results change.
 struct CityMapView: UIViewRepresentable {
+    @AppStorage("guide.map.satellite") private var satellite = false
     let pins: [CityMapPin]
     let viewport: CityMapViewport
     let showUserLocation: Bool
     let onUserInteraction: () -> Void
     let onRegionChange: (MKCoordinateRegion, MKMapCamera, Bool) -> Void
     let onSelect: (String) -> Void
+    var onSelectCluster: (([String]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> MKMapView {
@@ -17,6 +19,8 @@ struct CityMapView: UIViewRepresentable {
         map.showsCompass = true
         map.showsScale = true
         map.isPitchEnabled = false
+        map.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: "city-cluster")
+        map.mapType = satellite ? .hybrid : .standard
         map.register(PlaceMarkerView.self, forAnnotationViewWithReuseIdentifier: "city-place")
         // Restore the last visible camera if coming back from list mode.
         context.coordinator.cameraID = viewport.camera.id
@@ -30,6 +34,8 @@ struct CityMapView: UIViewRepresentable {
     func updateUIView(_ map: MKMapView, context: Context) {
         let coordinator = context.coordinator
         coordinator.owner = self
+        let desiredType: MKMapType = satellite ? .hybrid : .standard
+        if map.mapType != desiredType { map.mapType = desiredType }
         if coordinator.cameraID != viewport.camera.id {
             coordinator.cameraID = viewport.camera.id
             coordinator.interaction.reset()
@@ -116,6 +122,22 @@ struct CityMapView: UIViewRepresentable {
             }
         }
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let cluster = annotation as? MKClusterAnnotation {
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: "city-cluster", for: cluster) as! MKMarkerAnnotationView
+                view.annotation = cluster
+                view.glyphText = "\(cluster.memberAnnotations.count)"
+                view.glyphImage = nil
+                let category = (cluster.memberAnnotations.first as? PinAnnotation)?.pin.category
+                view.markerTintColor = UIColor(category?.color ?? EventTheme.accent)
+                view.glyphTintColor = .white
+                view.animatesWhenAdded = false
+                view.canShowCallout = false
+                view.clusteringIdentifier = nil
+                view.displayPriority = .defaultHigh
+                view.accessibilityLabel = "\(cluster.memberAnnotations.count) места"
+                view.accessibilityHint = "Увеличи картата, за да ги разгледаш"
+                return view
+            }
             guard let annotation = annotation as? PinAnnotation else { return nil }
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: "city-place", for: annotation) as! MKMarkerAnnotationView
             view.annotation = annotation
@@ -127,6 +149,8 @@ struct CityMapView: UIViewRepresentable {
             return view
         }
         private func style(_ view: MKMarkerAnnotationView, pin: CityMapPin) {
+            view.clusteringIdentifier = pin.isVehicle ? nil : "city-\(pin.category.rawValue)"
+            view.glyphText = nil
             view.markerTintColor = UIColor(pin.isVehicle ? EventTheme.accent : pin.category.color)
             view.glyphImage = UIImage(systemName: pin.isVehicle ? "bus.fill" : pin.category.symbol)
             (view as? PlaceMarkerView)?.showHours(pin.isOpen24Hours, color: UIColor(pin.category.ink))
@@ -134,6 +158,24 @@ struct CityMapView: UIViewRepresentable {
             view.accessibilityHint = pin.isVehicle ? "Виж последната GPS позиция" : "Отвори подробности за мястото"
         }
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            if let cluster = view.annotation as? MKClusterAnnotation {
+                mapView.deselectAnnotation(cluster, animated: false)
+                let members = cluster.memberAnnotations.compactMap { $0 as? PinAnnotation }
+                let request = cameraID
+                DispatchQueue.main.async { [weak self, weak mapView] in
+                    guard let self, self.active, self.cameraID == request, let mapView else { return }
+                    let current = members.filter { self.annotations[$0.pin.id] === $0 }
+                    guard !current.isEmpty else { return }
+                    if mapView.region.span.latitudeDelta < 0.004, let pick = self.owner.onSelectCluster {
+                        pick(current.map { $0.pin.id })
+                        return
+                    }
+                    self.interaction.changed(userGesture: true)
+                    self.owner.onUserInteraction()
+                    mapView.showAnnotations(current, animated: !UIAccessibility.isReduceMotionEnabled)
+                }
+                return
+            }
             guard let annotation = view.annotation as? PinAnnotation else { return }
             mapView.deselectAnnotation(annotation, animated: false)
             let id = annotation.pin.id

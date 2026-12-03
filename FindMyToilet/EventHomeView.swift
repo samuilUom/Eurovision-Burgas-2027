@@ -27,6 +27,17 @@ enum EventTheme {
     }
 }
 
+struct CardPressButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.975
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
 enum EventCategory: String, Codable, CaseIterable, Identifiable {
     case toilets, restaurants, atms, convenience, shopping, hospitals, pharmacies, fuel, charging, transport
     // Keep the legacy raw value readable for existing local/cloud favorites.
@@ -215,15 +226,20 @@ enum HealthcareFilter: String, CaseIterable, Identifiable {
 struct HealthcareFilterControl: View {
     let selection: HealthcareFilter
     let select: (HealthcareFilter) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 8) {
             ForEach(HealthcareFilter.allCases) { value in
-                Button { select(value) } label: {
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                        select(value)
+                    }
+                } label: {
                     Label(value.title, systemImage: value.symbol)
                         .font(.caption.bold()).padding(.horizontal, 12).frame(minHeight: 44)
                         .foregroundStyle(selection == value ? .white : EventCategory.hospitals.ink)
                         .background(selection == value ? EventCategory.hospitals.color : EventCategory.hospitals.ink.opacity(0.08), in: Capsule())
-                }.buttonStyle(.plain).accessibilityAddTraits(selection == value ? .isSelected : [])
+                }.buttonStyle(CardPressButtonStyle(scale: 0.96)).accessibilityAddTraits(selection == value ? .isSelected : [])
             }
         }
     }
@@ -252,38 +268,55 @@ struct CategoryChip: View {
     let selected: Bool
     var count: Int? = nil
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.bg.rawValue
+    private var language: AppLanguage { AppLanguage(preference: languageCode) }
     private var color: Color { category?.navigationGroup.color ?? EventTheme.accent }
     private var ink: Color { category?.navigationGroup.ink ?? EventTheme.ink }
     var body: some View {
-        Button(action: action) {
+        Button {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                action()
+            }
+        } label: {
             HStack(spacing: 8) {
                 Image(systemName: category?.navigationGroup.symbol ?? "square.grid.2x2.fill")
-                    .font(.subheadline.weight(.semibold)).frame(width: 22).accessibilityHidden(true)
-                Text(category?.navigationGroupTitle ?? "Всички")
+                    .font(.subheadline.weight(.semibold)).frame(width: 22)
+                    .symbolEffect(.bounce, value: selected)
+                    .accessibilityHidden(true)
+                Text(category.map { language.categoryTitle($0, grouped: true) } ?? (language == .bg ? "Всички" : "All"))
                 if let count {
                     Text("\(count)").font(.caption.bold()).monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(selected ? Color.white.opacity(0.18) : ink.opacity(0.08), in: Capsule())
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(selected ? Color.white.opacity(0.22) : ink.opacity(0.09), in: Capsule())
                 }
-            }.font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 46)
+            }.font(.subheadline.weight(.semibold)).padding(.horizontal, 15).frame(minHeight: 46)
                 .foregroundStyle(selected ? .white : ink)
-                .background(selected ? color : Theme.surface, in: Capsule())
-                .overlay(Capsule().stroke(selected ? Color.clear : ink.opacity(0.14), lineWidth: 1))
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                .background(selected ? AnyShapeStyle(color.gradient) : AnyShapeStyle(Theme.surface), in: Capsule())
+                .overlay(Capsule().strokeBorder(selected ? Color.white.opacity(0.18) : ink.opacity(0.16), lineWidth: 1))
+                .shadow(color: selected ? color.opacity(0.26) : .clear, radius: 6, y: 3)
+                .scaleEffect(selected ? 1.02 : 1.0)
+        }.buttonStyle(CardPressButtonStyle(scale: 0.96)).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 struct ShopFilterControl: View {
     @Binding var selection: ShopFilter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 8) {
             ForEach(ShopFilter.allCases) { value in
-                Button { selection = value } label: {
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                        selection = value
+                    }
+                } label: {
                     Label(value.title, systemImage: value.symbol).font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 13).frame(minHeight: 44)
                         .foregroundStyle(selection == value ? .white : EventCategory.shopping.ink)
                         .background(selection == value ? EventCategory.shopping.color : EventCategory.shopping.ink.opacity(0.08), in: Capsule())
-                }.buttonStyle(.plain).accessibilityAddTraits(selection == value ? .isSelected : [])
+                }.buttonStyle(CardPressButtonStyle(scale: 0.96)).accessibilityAddTraits(selection == value ? .isSelected : [])
             }
         }
     }
@@ -297,8 +330,18 @@ struct CategoryButtonStyle: ButtonStyle {
         configuration.label.font(.subheadline.bold()).padding(.horizontal, 16).padding(.vertical, 14)
             .frame(minHeight: 50)
             .foregroundStyle(prominent ? .white : category.ink)
-            .background(prominent ? category.color : category.ink.opacity(0.10), in: RoundedRectangle(cornerRadius: 17))
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .background(
+                prominent ? AnyShapeStyle(category.color.gradient) : AnyShapeStyle(category.ink.opacity(0.10)),
+                in: RoundedRectangle(cornerRadius: 17, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    .strokeBorder(prominent ? Color.white.opacity(0.18) : category.ink.opacity(0.16), lineWidth: 1)
+            )
+            .shadow(color: prominent && enabled ? category.color.opacity(0.24) : .clear, radius: 7, y: 3)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -307,15 +350,25 @@ struct CityPlaceRow: View {
     private var category: EventCategory { place.category.section }
     var body: some View {
         HStack(spacing: 13) {
-            Image(systemName: category.symbol).font(.title3.weight(.semibold))
-                .foregroundStyle(category.ink).frame(width: 50, height: 54)
-                .background(category.ink.opacity(0.10), in: RoundedRectangle(cornerRadius: 17))
-                .accessibilityHidden(true)
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: category.symbol).font(.title3.weight(.semibold))
+                    .foregroundStyle(.white).frame(width: 50, height: 52)
+                    .background(category.color.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(color: category.color.opacity(0.22), radius: 5, y: 2)
+                if place.hasKnown24HourSchedule {
+                    Text("24/7").font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4.5).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .offset(x: 4, y: -4)
+                }
+            }.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(place.name).font(.headline).foregroundStyle(.primary)
                 if !place.address.isEmpty { Text(place.address).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                WalkingDistanceBadge(coordinate: place.coordinate)
                 if category == .transport {
-                    Label("Спирка / гара", systemImage: "tram.fill").font(.caption).foregroundStyle(category.ink)
+                    Label("Спирка / гара", systemImage: "tram.fill").font(.caption.weight(.semibold)).foregroundStyle(category.ink)
                 } else {
                     if category == .pharmacies {
                         PharmacyHoursBadge(place: place)
@@ -334,16 +387,23 @@ struct EventHomeView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var location: LocationService
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Namespace private var modeNamespace
     @StateObject private var search = CityPlacesSearch()
     @StateObject private var transit = BurgasTransitStore()
     @State private var showTransit = false
     @State private var selectedBus: BurgasLiveBus?
+    @State private var clusterSelection: [String] = []
+    @State private var pendingClusterID: String?
     @State private var transitRefreshID = 0
     @Binding var category: EventCategory
     var isActive = true
+    @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.bg.rawValue
+    private var language: AppLanguage { AppLanguage(preference: languageCode) }
     @State private var shopFilter: ShopFilter = .all
+    @State private var smartFilters = SmartPlaceFilters()
     @State private var query = ""
     @State private var availabilityDate = Date()
     @State private var mapMode = true
@@ -360,7 +420,7 @@ struct EventHomeView: View {
     @State private var showLoginHint = false
 
     private var toilets: [Toilet] {
-        store.toilets.filter { $0.matchesDiscovery(query: query, at: availabilityDate) }.sorted {
+        store.toilets.filter { $0.matchesDiscovery(query: query, at: availabilityDate) && smartFilters.matches($0, at: availabilityDate) }.sorted {
             if let a = $0.distance(from: location.location), let b = $1.distance(from: location.location), a != b { return a < b }
             return $0.name.localizedCompare($1.name) == .orderedAscending
         }
@@ -369,6 +429,7 @@ struct EventHomeView: View {
     private var visiblePlaces: [CityPlace] {
         CityPlaceCatalogue.visible(transit.stops.map(\.place) + store.sharedPlaces.map(\.place) + HealthcareDirectory.places + search.places,
             category: category, query: query, region: searchRegion, shopFilter: shopFilter, at: availabilityDate)
+            .filter { smartFilters.matches($0, at: availabilityDate) }
     }
     private var routePlaces: [CityPlace] {
         visiblePlaces.filter { category != .pharmacies || $0.availability(at: availabilityDate) == .open }
@@ -402,8 +463,8 @@ struct EventHomeView: View {
                     Menu {
                         Button { Task { await refresh() } } label: { Label("Обнови местата", systemImage: "arrow.clockwise") }
                             .disabled(store.busy || search.loading)
-                        NavigationLink("Програма", destination: EventProgrammeView())
-                        NavigationLink("Преди шоуто", destination: EventPreparationView())
+                        NavigationLink("Програма", destination: PersonalProgrammeView())
+                        NavigationLink("Преди шоуто", destination: PersonalPreparationView())
                     } label: { Image(systemName: "music.note.list") }
                         .accessibilityLabel("Програма и подготовка")
                 }
@@ -417,6 +478,18 @@ struct EventHomeView: View {
             }
             .sheet(item: $selectedToilet) { ToiletDetailView(toilet: $0).tint(Theme.teal) }
             .sheet(item: $selectedPlace) { CityPlaceDetailView(place: $0) }
+            .sheet(isPresented: Binding(get: { !clusterSelection.isEmpty }, set: { if !$0 { clusterSelection = [] } }), onDismiss: {
+                if let id = pendingClusterID { pendingClusterID = nil; selectPin(id) }
+            }) {
+                NavigationStack {
+                    List(pins.filter { clusterSelection.contains($0.id) }) { pin in
+                        Button { pendingClusterID = pin.id; clusterSelection = [] } label: {
+                            Label(pin.title, systemImage: pin.category.symbol).foregroundStyle(pin.category.ink).padding(.vertical, 8)
+                        }
+                    }.navigationTitle("Места наблизо").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { clusterSelection = [] } } }
+                }.presentationDetents([.medium, .large])
+            }
             .sheet(isPresented: $showAdd) {
                 if category == .toilets { ToiletEditor(existing: nil).tint(Theme.teal) }
                 else {
@@ -467,6 +540,13 @@ struct EventHomeView: View {
                 // Keep text within the health section, and search the area the visitor is viewing.
                 search.cancel()
                 if previous.navigationGroup != current.navigationGroup { query = "" }
+                if current != .toilets {
+                    smartFilters.freeOnly = false
+                    smartFilters.wheelchairAccessible = false
+                }
+                if current != .toilets && !current.supportsNonstop {
+                    smartFilters.nonstopOnly = false
+                }
                 searchRegion = viewport.discoveryRegion(for: current)
                 viewport.markSearched()
             }
@@ -528,43 +608,112 @@ struct EventHomeView: View {
                             Label(transit.vehicles.isEmpty ? "Бургасбус · спирки и автобуси" : "\(transit.vehicles.count) автобуса на живо", systemImage: "bus.fill")
                                 .font(.caption.weight(.semibold)).padding(.horizontal, 13).frame(minHeight: 44)
                                 .background(category.ink.opacity(0.08), in: Capsule())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(CardPressButtonStyle(scale: 0.96))
                     } else if category.isHealthcare {
                         HealthcareFilterControl(selection: HealthcareFilter(category: category)) { value in
                             category = value.category
                         }
+                        smartFilterPill(title: language.text(.openNow), symbol: "clock.badge.checkmark", active: smartFilters.openNow) {
+                            smartFilters.openNow.toggle()
+                        }
+                        if category == .pharmacies {
+                            smartFilterPill(title: language.text(.nonstopOnly), symbol: "moon.stars.fill", active: smartFilters.nonstopOnly) {
+                                smartFilters.nonstopOnly.toggle()
+                            }
+                        }
                     } else {
-                        Label("Отворени или отварят до 1 час", systemImage: "clock.badge.checkmark")
-                            .font(.caption.weight(.medium)).foregroundStyle(category.ink)
+                        smartFilterPill(title: language.text(.openNow), symbol: "clock.badge.checkmark", active: smartFilters.openNow) {
+                            smartFilters.openNow.toggle()
+                        }
+                        if category == .toilets {
+                            smartFilterPill(title: language.text(.freeOnly), symbol: "gift.fill", active: smartFilters.freeOnly) {
+                                smartFilters.freeOnly.toggle()
+                            }
+                            smartFilterPill(title: language.text(.wheelchairAccessible), symbol: "figure.roll", active: smartFilters.wheelchairAccessible) {
+                                smartFilters.wheelchairAccessible.toggle()
+                            }
+                        }
+                        if category == .toilets || (category.supportsNonstop && category != .shopping) {
+                            smartFilterPill(title: language.text(.nonstopOnly), symbol: "moon.stars.fill", active: smartFilters.nonstopOnly) {
+                                smartFilters.nonstopOnly.toggle()
+                            }
+                        }
                         if category == .shopping {
-                            Button { shopFilter = shopFilter == .all ? .nonstop : .all } label: {
-                                Label("Нонстоп", systemImage: "moon.stars.fill")
+                            Button {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                                    shopFilter = shopFilter == .all ? .nonstop : .all
+                                }
+                            } label: {
+                                Label(language.text(.nonstopOnly), systemImage: "moon.stars.fill")
                                     .font(.caption.bold()).padding(.horizontal, 12).frame(minHeight: 44)
                                     .foregroundStyle(shopFilter == .nonstop ? .white : category.ink)
                                     .background(shopFilter == .nonstop ? category.color : category.ink.opacity(0.08), in: Capsule())
-                            }.buttonStyle(.plain).accessibilityAddTraits(shopFilter == .nonstop ? .isSelected : [])
+                            }.buttonStyle(CardPressButtonStyle(scale: 0.96)).accessibilityAddTraits(shopFilter == .nonstop ? .isSelected : [])
                         }
+                    }
+                    if smartFilters != SmartPlaceFilters() {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                                smartFilters = SmartPlaceFilters()
+                            }
+                        } label: {
+                            Label(language.text(.cancel), systemImage: "xmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 11).frame(minHeight: 44)
+                                .foregroundStyle(.secondary)
+                                .background(Theme.surface, in: Capsule())
+                        }.buttonStyle(CardPressButtonStyle(scale: 0.96))
                     }
                 }.frame(minHeight: 44).padding(.horizontal, 16)
             }
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(category.title).font(.title3.bold()).lineLimit(2)
+                    Text(language.categoryTitle(category)).font(.title3.bold()).lineLimit(2)
+                        .contentTransition(.interpolate)
                     Text(category.subtitle).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 4) {
-                    displayModeButton(true, symbol: "map.fill", title: "Карта")
+                    displayModeButton(true, symbol: "map.fill", title: language.text(.map))
                     displayModeButton(false, symbol: "list.bullet", title: "Списък")
                 }.padding(4).background(Theme.surface, in: Capsule())
             }.frame(minHeight: 74).padding(.horizontal, 16)
 
         }
     }
+    private func smartFilterPill(title: String, symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                action()
+            }
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.caption.bold())
+                .symbolEffect(.bounce, value: active)
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .foregroundStyle(active ? .white : category.ink)
+                .background(active ? AnyShapeStyle(category.color.gradient) : AnyShapeStyle(category.ink.opacity(0.08)), in: Capsule())
+                .overlay(Capsule().strokeBorder(active ? Color.white.opacity(0.20) : category.ink.opacity(0.14), lineWidth: 1))
+                .shadow(color: active ? category.color.opacity(0.22) : .clear, radius: 5, y: 2)
+        }.buttonStyle(CardPressButtonStyle(scale: 0.96)).accessibilityAddTraits(active ? .isSelected : [])
+    }
     private func displayModeButton(_ mode: Bool, symbol: String, title: String) -> some View {
-        Button { mapMode = mode } label: {
-            Image(systemName: symbol).font(.subheadline.bold()).frame(width: 44, height: 40)
-                .foregroundStyle(mapMode == mode ? .white : category.ink)
-                .background(mapMode == mode ? category.color : Color.clear, in: Capsule())
+        Button {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                mapMode = mode
+            }
+        } label: {
+            ZStack {
+                if mapMode == mode {
+                    Capsule()
+                        .fill(category.color.gradient)
+                        .matchedGeometryEffect(id: "displayModePill", in: modeNamespace)
+                }
+                Image(systemName: symbol)
+                    .font(.subheadline.bold())
+                    .symbolEffect(.bounce, value: mapMode == mode)
+            }
+            .frame(width: 44, height: 40)
+            .foregroundStyle(mapMode == mode ? .white : category.ink)
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(mapMode == mode ? .isSelected : [])
     }
     private var cityMap: some View {
@@ -574,11 +723,8 @@ struct EventHomeView: View {
                         viewport.record(region, userMoved: moved, mapCamera: camera)
                         if moved { awaitingLocation = false }
                     },
-                    onSelect: { id in
-                        if category == .toilets { selectedToilet = toilets.first { CityMapPin(toilet: $0).id == id } }
-                        else if let bus = transit.vehicles.first(where: { CityMapPin(bus: $0).id == id }) { selectedBus = bus }
-                        else { selectedPlace = visiblePlaces.first { CityMapPin(place: $0).id == id } }
-                    })
+                    onSelect: selectPin,
+                    onSelectCluster: { clusterSelection = $0 })
             .overlay(alignment: .topTrailing) {
                 VStack(spacing: 10) {
                     Button { awaitingLocation = true; location.request() } label: { Image(systemName: "location.fill").frame(width: 44, height: 44) }
@@ -595,21 +741,31 @@ struct EventHomeView: View {
                 if category != .toilets && viewport.needsSearch {
                     Button { searchRegion = viewport.region; viewport.markSearched(); refreshID += 1 } label: {
                         Label("Търси в тази област", systemImage: "arrow.clockwise").font(.subheadline.bold()).padding(13)
-                    }.background(.regularMaterial, in: Capsule()).padding(12)
+                    }.background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                        .padding(12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 24))
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80), value: viewport.needsSearch)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(category.ink.opacity(0.17), lineWidth: 1))
             .padding(.horizontal, 12)
+    }
+    private func selectPin(_ id: String) {
+        if category == .toilets { selectedToilet = toilets.first { CityMapPin(toilet: $0).id == id } }
+        else if let bus = transit.vehicles.first(where: { CityMapPin(bus: $0).id == id }) { selectedBus = bus }
+        else { selectedPlace = visiblePlaces.first { CityMapPin(place: $0).id == id } }
     }
     private var resultList: some View {
         LazyVStack(spacing: 12) {
             if category == .toilets {
-                ForEach(toilets) { toilet in Button { selectedToilet = toilet } label: { ToiletCard(toilet: toilet) }.buttonStyle(.plain) }
+                ForEach(toilets) { toilet in Button { selectedToilet = toilet } label: { ToiletCard(toilet: toilet) }.buttonStyle(CardPressButtonStyle()) }
             } else {
                 ForEach(visiblePlaces) { place in
                     Button { selectedPlace = place } label: {
                         CityPlaceRow(place: place).appCard()
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(CardPressButtonStyle())
                 }
             }
         }.padding(.horizontal, 16)
@@ -629,8 +785,11 @@ struct EventHomeView: View {
                 Text(category == .transport ? "Няма спирки в тази област." : (category.isHealthcare ? "Няма места за този избор в областта." : "Няма отворени или отварящи скоро места за това търсене."))
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("\(count) места · \(category == .toilets ? (store.configured ? "От общността" : "Демо данни") : (category == .transport && !transit.stops.isEmpty ? "Бургасбус, Apple Maps и общността" : (category.isHealthcare ? "Каталог, Apple Maps и общността" : "Apple Maps и общността")))")
+                let freshness = (category == .transport ? transit.lastUpdated : search.lastUpdated)
+                    .map { " · обновено \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+                Text("\(count) места · \(category == .toilets ? (store.configured ? "От общността" : "Демо данни") : (category == .transport && !transit.stops.isEmpty ? "Бургасбус, Apple Maps и общността" : (category.isHealthcare ? "Каталог, Apple Maps и общността" : "Apple Maps и общността")))\(freshness)")
                     .font(.caption).foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
             }
             }.frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).lineLimit(2)
             if category.isHealthcare {
@@ -651,8 +810,10 @@ struct EventHomeView: View {
             } label: {
                 Label(category.navigationTitle, systemImage: "figure.walk")
                     .font(.subheadline.bold()).frame(maxWidth: .infinity).padding(.vertical, 13)
-                    .foregroundStyle(.white).background(category.color, in: RoundedRectangle(cornerRadius: 14))
-            }.buttonStyle(.plain).disabled(category == .toilets ? toilets.isEmpty : routePlaces.isEmpty)
+                    .foregroundStyle(.white).background(category.color.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                    .shadow(color: category.color.opacity(0.24), radius: 6, y: 3)
+            }.buttonStyle(CardPressButtonStyle()).disabled(category == .toilets ? toilets.isEmpty : routePlaces.isEmpty)
                 .opacity((category == .toilets ? toilets.isEmpty : routePlaces.isEmpty) ? 0.45 : 1)
         }.padding(.horizontal, 16)
     }
@@ -742,12 +903,14 @@ private struct BasicCityPlaceDetailView: View {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
                     if store.cityFavoritesBusy { ProgressView("Синхронизиране…").font(.caption) }
+                    ClosingSoonNotice(hours: place.walkingDestination.hours)
+                    PlaceFeaturesCard(place: place)
                     VStack(alignment: .leading, spacing: 14) {
                         Label("Преди да тръгнеш", systemImage: category == .atms ? "creditcard" : "info.circle")
                             .font(.headline).foregroundStyle(category.ink)
                         Text(category.detailNote).font(.subheadline).foregroundStyle(.secondary)
                         if !place.notes.isEmpty { Text(place.notes).font(.subheadline) }
-                        if category.isHealthcare, let phone = place.phoneURL {
+                        if let phone = place.phoneURL {
                             Link(destination: phone) {
                                 Label("Обади се", systemImage: "phone.fill").frame(maxWidth: .infinity)
                             }.buttonStyle(CategoryButtonStyle(category: category, prominent: false))
@@ -809,15 +972,40 @@ private struct BasicCityPlaceDetailView: View {
     private var saveButton: some View {
         Button { Task { await store.toggleCityFavorite(place) } } label: {
             Label(store.isCityFavorite(place) ? "Запазено" : "Запази",
-                  systemImage: store.isCityFavorite(place) ? "heart.fill" : "heart").frame(maxWidth: .infinity)
+                  systemImage: store.isCityFavorite(place) ? "heart.fill" : "heart")
+                .symbolEffect(.bounce, value: store.isCityFavorite(place))
+                .frame(maxWidth: .infinity)
         }.buttonStyle(CategoryButtonStyle(category: category, prominent: false)).disabled(!store.canSaveCityFavorite)
     }
 }
 
-private extension View {
-    func eventCard() -> some View {
-        background(EventTheme.surface, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.07)).allowsHitTesting(false))
+extension View {
+    func eventCard(accent: Color = EventTheme.violet) -> some View {
+        background(EventTheme.surface, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 23, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [accent.opacity(0.14), Color.clear],
+                        startPoint: .topTrailing,
+                        endPoint: .bottomLeading
+                    )
+                )
+                .allowsHitTesting(false)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 23, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.16), accent.opacity(0.22), Color.white.opacity(0.05)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
+        )
+        .shadow(color: .black.opacity(0.22), radius: 12, y: 6)
     }
     func eventPage(_ title: String) -> some View {
         background(EventTheme.background.ignoresSafeArea())
@@ -830,114 +1018,15 @@ private extension View {
     }
 }
 
-private struct EventProgrammeView: View {
-    @State private var inTheCity = false
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("ОТ ПЪРВАТА ДО ПОСЛЕДНАТА ПЕСЕН", systemImage: "music.note")
-                        .font(.caption2.bold()).foregroundStyle(EventTheme.pink)
-                    Text("Повече от\nедна вечер.").font(.largeTitle.bold()).foregroundStyle(.white)
-                    Text("Шоуто, срещите и моментите между тях.").font(.subheadline).foregroundStyle(EventTheme.muted)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(24).eventCard()
-                HStack(spacing: 10) {
-                    programmeFilter("На сцената", selected: !inTheCity) { inTheCity = false }
-                    programmeFilter("В града", selected: inTheCity) { inTheCity = true }
-                }
-                EventPreviewNotice(text: "Програмата за този гид още не е добавена. Тук ще показваме само потвърдени дати, часове и места.")
-                if inTheCity {
-                    EventInfoRow(symbol: "person.3.fill", title: "Фен зони", text: "Места за срещи, музика и споделено гледане.", color: EventTheme.blue)
-                    EventInfoRow(symbol: "sparkles", title: "Около събитието", text: "Събития за фенове и още поводи да опознаеш града.", color: EventTheme.violet)
-                } else {
-                    EventInfoRow(symbol: "music.mic", title: "Вечерите на Eurovision", text: "Програма на шоутата с място, начален час и подробности.", color: EventTheme.pink)
-                    EventInfoRow(symbol: "ticket", title: "Преди да влезеш", text: "Информация за входове, достъп и подготовка за събитието.", color: EventTheme.violet)
-                }
-            }.padding(20)
-        }.eventPage("Програма")
-    }
-    private func programmeFilter(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.subheadline.bold()).frame(maxWidth: .infinity).padding(.vertical, 14)
-                .foregroundStyle(selected ? EventTheme.background : .white)
-                .background(selected ? EventTheme.pink : EventTheme.surface, in: Capsule())
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-private struct EventPreviewNotice: View {
-    let text: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Първи поглед · предстои", systemImage: "sparkles").font(.subheadline.bold()).foregroundStyle(EventTheme.violet)
-            Text(text).font(.subheadline).foregroundStyle(EventTheme.muted).fixedSize(horizontal: false, vertical: true)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-            .background(EventTheme.violet.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
-    }
-}
-
-private struct EventInfoRow: View {
-    let symbol: String
-    let title: String
-    let text: String
-    let color: Color
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(color)
-                .frame(width: 44, height: 44).background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 7) {
-                Text(title).font(.headline).foregroundStyle(.white)
-                Text(text).font(.subheadline).foregroundStyle(EventTheme.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }.padding(18).eventCard()
-    }
-}
-
-private struct EventPreparationView: View {
-    // This personal checklist stays on the device; it is not an event schedule or ticket wallet.
-    @AppStorage("eventGuide.preparation.ticket") private var ticket = false
-    @AppStorage("eventGuide.preparation.battery") private var battery = false
-    @AppStorage("eventGuide.preparation.return") private var returnTrip = false
-    private var completed: Int { [ticket, battery, returnTrip].filter { $0 }.count }
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Остава само\nда се забавляваш.").font(.largeTitle.bold()).foregroundStyle(.white)
-                    Text("\(completed) от 3 готови").font(.headline).foregroundStyle(EventTheme.mint)
-                    ProgressView(value: Double(completed), total: 3).tint(EventTheme.mint)
-                        .accessibilityLabel("Подготовка").accessibilityValue("\(completed) от 3")
-                }.padding(24).eventCard()
-                checklistItem("Билетът е подръка", text: "Провери билета и условията за вход.", symbol: "ticket", checked: $ticket)
-                checklistItem("Телефонът е зареден", text: "Батерия за музика, снимки и връщане.", symbol: "battery.100", checked: $battery)
-                checklistItem("Имам план за връщане", text: "Провери как ще стигнеш до мястото за нощувка.", symbol: "arrow.turn.up.left", checked: $returnTrip)
-                Text("Списъкът се запазва на този телефон.").font(.caption).foregroundStyle(EventTheme.muted)
-            }.padding(20)
-        }.eventPage("Преди шоуто")
-    }
-    private func checklistItem(_ title: String, text: String, symbol: String, checked: Binding<Bool>) -> some View {
-        Button { checked.wrappedValue.toggle() } label: {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: symbol).font(.title3).foregroundStyle(EventTheme.violet).frame(width: 28)
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(title).font(.headline).foregroundStyle(.white)
-                    Text(text).font(.subheadline).foregroundStyle(EventTheme.muted)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: checked.wrappedValue ? "checkmark.circle.fill" : "circle")
-                    .font(.title2).foregroundStyle(checked.wrappedValue ? EventTheme.mint : EventTheme.muted)
-            }.multilineTextAlignment(.leading).padding(20).eventCard()
-        }.buttonStyle(.plain)
-            .accessibilityElement(children: .ignore).accessibilityLabel(title)
-            .accessibilityValue(checked.wrappedValue ? "Готово" : "Не е отбелязано")
-            .accessibilityHint("Докосни, за да промениш състоянието.")
-    }
-}
-
 struct EventLandingView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.bg.rawValue
+    private var language: AppLanguage { AppLanguage(preference: languageCode) }
+    @State private var appeared = false
+    @State private var heroGlow = false
+    @State private var showVisitorGuide = false
     let openMap: (EventCategory) -> Void
     let openFavorites: () -> Void
     private var columns: [GridItem] {
@@ -948,18 +1037,48 @@ struct EventLandingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     HStack(spacing: 10) {
-                        Image(systemName: "waveform").foregroundStyle(EventTheme.pink)
+                        Image(systemName: "waveform")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(EventTheme.pink)
+                            .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
+                            .padding(7)
+                            .background(EventTheme.pink.opacity(0.14), in: Circle())
                         Text("EUROVISION").font(.subheadline.bold()).tracking(2)
                         Spacer()
-                        Text("BURGAS · 2027").font(.caption.bold()).foregroundStyle(EventTheme.violet)
+                        Button {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                                languageCode = (language == .bg ? AppLanguage.en : AppLanguage.bg).rawValue
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "globe")
+                                Text(language.rawValue.uppercased())
+                            }
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(EventTheme.pink.opacity(0.24), in: Capsule())
+                            .overlay(Capsule().strokeBorder(EventTheme.pink.opacity(0.42), lineWidth: 1))
+                        }.buttonStyle(CardPressButtonStyle(scale: 0.94))
+                            .accessibilityLabel("Смени езика: \(language.displayName)")
+                        Text("BURGAS · 2027")
+                            .font(.caption.bold())
+                            .foregroundStyle(EventTheme.violet)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(EventTheme.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(EventTheme.violet.opacity(0.28), lineWidth: 1))
                     }.foregroundStyle(.white).padding(.top, 8)
                     hero
+                        .opacity(appeared || reduceMotion ? 1 : 0)
+                        .offset(y: appeared || reduceMotion ? 0 : 14)
+                    NextPlanCard()
                     if store.starting {
                         HStack(spacing: 10) {
                             ProgressView().tint(EventTheme.violet)
                             Text("Обновяваме местата. Разгледай гида, докато зареждат.")
                                 .font(.caption).foregroundStyle(EventTheme.muted)
-                        }.accessibilityElement(children: .combine)
+                        }.padding(12).eventCard(accent: EventTheme.violet).accessibilityElement(children: .combine)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
                     HStack {
                         VStack(alignment: .leading, spacing: 5) {
@@ -967,90 +1086,255 @@ struct EventLandingView: View {
                             Text("Избери какво търсиш.").font(.subheadline).foregroundStyle(EventTheme.muted)
                         }
                         Spacer()
-                        Image(systemName: "location.magnifyingglass").font(.title2).foregroundStyle(EventTheme.violet).accessibilityHidden(true)
+                        Image(systemName: "location.magnifyingglass")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(EventTheme.violet)
+                            .frame(width: 42, height: 42)
+                            .background(EventTheme.surface, in: Circle())
+                            .overlay(Circle().strokeBorder(EventTheme.violet.opacity(0.25), lineWidth: 1))
+                            .accessibilityHidden(true)
                     }
                     LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(EventCategory.navigationCategories) { value in
+                        ForEach(Array(EventCategory.navigationCategories.enumerated()), id: \.element.id) { index, value in
                             Button { openMap(value) } label: {
                                 VStack(alignment: .leading, spacing: 13) {
                                     HStack {
-                                        Image(systemName: value.symbol).font(.title3).foregroundStyle(.white)
-                                            .frame(width: 43, height: 43).background(value.color, in: RoundedRectangle(cornerRadius: 14))
+                                        Image(systemName: value.symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                                            .frame(width: 45, height: 45)
+                                            .background(value.color.gradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(.white.opacity(0.20), lineWidth: 1))
+                                            .shadow(color: value.color.opacity(0.35), radius: 6, y: 3)
                                         Spacer(minLength: 6)
-                                        Image(systemName: "arrow.up.right").font(.caption.bold()).foregroundStyle(EventTheme.muted)
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.white.opacity(0.75))
+                                            .frame(width: 28, height: 28)
+                                            .background(.white.opacity(0.07), in: Circle())
                                     }.accessibilityHidden(true)
-                                    Text(value.navigationGroupTitle).font(.headline).foregroundStyle(.white)
+                                    Text(language.categoryTitle(value, grouped: true)).font(.headline).foregroundStyle(.white)
                                     Text(value.navigationGroupSubtitle).font(.caption).foregroundStyle(EventTheme.muted)
                                         .fixedSize(horizontal: false, vertical: true)
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(17).eventCard()
-                            }.buttonStyle(.plain).accessibilityHint("Отваря категорията на картата")
+                                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                    .padding(17).eventCard(accent: value.color)
+                                    .opacity(appeared || reduceMotion ? 1 : 0)
+                                    .offset(y: appeared || reduceMotion ? 0 : 18)
+                                    .animation(
+                                        reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.82).delay(Double(index) * 0.035),
+                                        value: appeared
+                                    )
+                            }.buttonStyle(CardPressButtonStyle()).accessibilityHint("Отваря категорията на картата")
                         }
                         Button(action: openFavorites) {
                             VStack(alignment: .leading, spacing: 13) {
                                 HStack {
-                                    Image(systemName: "heart.fill").font(.title3).foregroundStyle(EventTheme.pink)
-                                        .frame(width: 43, height: 43).background(EventTheme.pink.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                                    Image(systemName: "heart.fill").font(.title3.weight(.semibold)).foregroundStyle(.white)
+                                        .frame(width: 45, height: 45)
+                                        .background(EventTheme.pink.gradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(.white.opacity(0.20), lineWidth: 1))
+                                        .shadow(color: EventTheme.pink.opacity(0.35), radius: 6, y: 3)
                                     Spacer(minLength: 6)
-                                    Image(systemName: "arrow.up.right").font(.caption.bold()).foregroundStyle(EventTheme.muted)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white.opacity(0.75))
+                                        .frame(width: 28, height: 28)
+                                        .background(.white.opacity(0.07), in: Circle())
                                 }.accessibilityHidden(true)
-                                Text("Твоите места").font(.headline).foregroundStyle(.white)
-                                Text("\(store.totalFavoriteCount) любими места").font(.caption).foregroundStyle(EventTheme.muted)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(17).eventCard()
-                        }.buttonStyle(.plain)
+                                Text(language.text(.favorites)).font(.headline).foregroundStyle(.white)
+                                Text("\(store.totalFavoriteCount) любими места")
+                                    .font(.caption).foregroundStyle(EventTheme.muted)
+                                    .contentTransition(.numericText())
+                            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .padding(17).eventCard(accent: EventTheme.pink)
+                                .opacity(appeared || reduceMotion ? 1 : 0)
+                                .offset(y: appeared || reduceMotion ? 0 : 18)
+                                .animation(
+                                    reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.82).delay(0.28),
+                                    value: appeared
+                                )
+                        }.buttonStyle(CardPressButtonStyle())
                     }
                     VStack(spacing: 12) {
-                        NavigationLink { EventProgrammeView() } label: {
-                            eventLink("Програмата", detail: "Дати и събития · очаквайте скоро", symbol: "music.mic", color: EventTheme.pink)
-                        }
-                        NavigationLink { EventPreparationView() } label: {
+                        NavigationLink { PersonalProgrammeView() } label: {
+                            eventLink("Моята програма", detail: "Планове, срещи и напомняния", symbol: "music.mic", color: EventTheme.pink)
+                        }.buttonStyle(CardPressButtonStyle())
+                        NavigationLink { PersonalPreparationView() } label: {
                             eventLink("Готов ли си за вечерта?", detail: "Твоят списък преди шоуто", symbol: "checklist", color: EventTheme.blue)
-                        }
-                    }.buttonStyle(.plain)
+                        }.buttonStyle(CardPressButtonStyle())
+                        visitorQuickCard
+                    }
                     Text("Независим фен гид · програмата и местата на събитието предстои да бъдат потвърдени.")
                         .font(.caption).foregroundStyle(EventTheme.muted).padding(.horizontal, 4)
                 }.padding(20)
             }.background(EventTheme.background.ignoresSafeArea())
                 .toolbar(.hidden, for: .navigationBar).tint(EventTheme.pink)
                 .refreshable { await store.refresh() }
+                .onAppear {
+                    guard !appeared else { return }
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.82)) {
+                        appeared = true
+                    }
+                    guard !reduceMotion else { return }
+                    withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                        heroGlow = true
+                    }
+                }
         }.environment(\.colorScheme, .dark)
     }
     private var hero: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top) {
                 Label("МУЗИКА · ГРАД · ХОРА", systemImage: "sparkles")
-                    .font(.caption2.bold()).tracking(1).foregroundStyle(EventTheme.pink)
+                    .font(.caption2.bold()).tracking(1.1).foregroundStyle(EventTheme.pink)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(Color.black.opacity(0.38), in: Capsule())
+                    .overlay(Capsule().strokeBorder(EventTheme.pink.opacity(0.35), lineWidth: 1))
                 Spacer(minLength: 8)
-                Image("EventLaunchLogo").resizable().scaledToFit().frame(width: 66, height: 66).accessibilityHidden(true)
+                Image("EventLaunchLogo").resizable().scaledToFit().frame(width: 68, height: 68)
+                    .scaleEffect(heroGlow && !reduceMotion ? 1.05 : 0.98)
+                    .shadow(color: EventTheme.pink.opacity(heroGlow ? 0.62 : 0.36), radius: heroGlow ? 16 : 10)
+                    .accessibilityHidden(true)
             }
             Text("Един град.\nХиляди гласове.")
                 .font(.system(.largeTitle, design: .rounded, weight: .bold)).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Твоят Eurovision Burgas 2027 — от първата разходка до последната песен.")
-                .font(.subheadline).foregroundStyle(Color.white.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
+                .font(.subheadline).foregroundStyle(Color.white.opacity(0.84)).fixedSize(horizontal: false, vertical: true)
             Button { openMap(.toilets) } label: {
                 HStack {
                     Label("Разгледай Бургас", systemImage: "map.fill")
                     Spacer(minLength: 12)
-                    Image(systemName: "arrow.right")
-                }.font(.headline).padding(16).frame(maxWidth: .infinity)
-                    .foregroundStyle(EventTheme.background).background(EventTheme.pink, in: RoundedRectangle(cornerRadius: 17))
-            }.buttonStyle(.plain)
+                    Image(systemName: "arrow.right.circle.fill").font(.title3)
+                }.font(.headline).padding(.horizontal, 18).padding(.vertical, 15).frame(maxWidth: .infinity)
+                    .foregroundStyle(.white)
+                    .background(
+                        LinearGradient(
+                            colors: [EventTheme.pink, EventTheme.accent],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.25), lineWidth: 1))
+                    .shadow(color: EventTheme.pink.opacity(0.38), radius: 10, y: 4)
+            }.buttonStyle(CardPressButtonStyle())
         }.padding(24).background {
             GeometryReader { proxy in
                 Image("EventLaunchBackdrop").resizable().scaledToFill().frame(width: proxy.size.width, height: proxy.size.height).clipped()
-                    .overlay(Color.black.opacity(0.14))
+                    .overlay(
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.08), Color.black.opacity(0.34)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
             }
-        }.clipShape(RoundedRectangle(cornerRadius: 30))
-            .overlay(RoundedRectangle(cornerRadius: 30).stroke(EventTheme.violet.opacity(0.23), lineWidth: 1))
+        }.clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [EventTheme.pink.opacity(0.45), EventTheme.violet.opacity(0.28)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.2
+                    )
+            )
+            .shadow(color: EventTheme.accent.opacity(0.28), radius: 18, y: 8)
     }
     private func eventLink(_ title: String, detail: String, symbol: String, color: Color) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(color).frame(width: 34).accessibilityHidden(true)
+            Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: color.opacity(0.3), radius: 6, y: 3)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(.headline).foregroundStyle(.white)
                 Text(detail).font(.caption).foregroundStyle(EventTheme.muted)
             }.frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(EventTheme.muted).accessibilityHidden(true)
-        }.padding(20).eventCard()
+        }.padding(18).eventCard(accent: color)
+    }
+    private var visitorQuickCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80)) {
+                    showVisitorGuide.toggle()
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "compass.drawing").font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(EventTheme.mint.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .shadow(color: EventTheme.mint.opacity(0.3), radius: 6, y: 3)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Бързи насоки за Бургас").font(.headline).foregroundStyle(.white)
+                        Text("Спешни телефони, транспорт, плащания и BG / EN фрази").font(.caption).foregroundStyle(EventTheme.muted)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: showVisitorGuide ? "chevron.up" : "chevron.down")
+                        .font(.caption.bold()).foregroundStyle(EventTheme.mint)
+                }
+            }.buttonStyle(.plain)
+            if showVisitorGuide {
+                Divider().overlay(Color.white.opacity(0.12))
+                VStack(alignment: .leading, spacing: 10) {
+                    Link(destination: URL(string: "tel:112")!) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "phone.fill").foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(EventCategory.hospitals.color.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Спешен телефон · 112").font(.subheadline.bold()).foregroundStyle(.white)
+                                Text("Полиция, линейка и пожарна в цяла България").font(.caption).foregroundStyle(EventTheme.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right").font(.caption.bold()).foregroundStyle(EventTheme.muted)
+                        }
+                    }
+                    Button { openMap(.transport) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "bus.fill").foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(EventCategory.transport.color.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Градски транспорт Бургасбус").font(.subheadline.bold()).foregroundStyle(.white)
+                                Text("Официални спирки и автобуси на живо на картата").font(.caption).foregroundStyle(EventTheme.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(EventTheme.muted)
+                        }
+                    }.buttonStyle(.plain)
+                    Button { openMap(.atms) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "banknote.fill").foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(EventCategory.atms.color.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Карти и банкомати наблизо").font(.subheadline.bold()).foregroundStyle(.white)
+                                Text("Безконтактни плащания и проверени банкомати на картата").font(.caption).foregroundStyle(EventTheme.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(EventTheme.muted)
+                        }
+                    }.buttonStyle(.plain)
+                    NavigationLink { VisitorHelpView() } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "character.bubble.fill").foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(EventTheme.accent.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("BG / EN офлайн разговорник").font(.subheadline.bold()).foregroundStyle(.white)
+                                Text("Кратък речник с гласово произношение").font(.caption).foregroundStyle(EventTheme.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(EventTheme.muted)
+                        }
+                    }.buttonStyle(.plain)
+                }.transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }.padding(18).eventCard(accent: EventTheme.mint)
     }
 }

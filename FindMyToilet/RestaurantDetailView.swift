@@ -10,6 +10,7 @@ struct RestaurantDetailView: View {
     @StateObject private var feed = RestaurantFeed()
     @State private var section = Section.overview
     @State private var reviewSource = ReviewSource.all
+    @State private var reviewSort = "Най-нови"
     @State private var showRoute = false
     @State private var showReview = false
     @State private var showPhoto = false
@@ -71,7 +72,10 @@ struct RestaurantDetailView: View {
                     }
                 }
                 .navigationDestination(for: RestaurantReview.self) { review in
-                    ScrollView { RestaurantReviewCard(review: review, expanded: true).padding(20) }
+                    let latest = (feed.myReview?.id == review.id ? feed.myReview : nil)
+                        ?? feed.reviews.first(where: { $0.id == review.id })
+                        ?? review
+                    ScrollView { RestaurantReviewCard(review: latest, expanded: true, onHelpfulReceipt: { feed.applyHelpful($0) }).padding(20) }
                         .background(Theme.background).navigationTitle("Ревю").navigationBarTitleDisplayMode(.inline)
                 }
                 .navigationDestination(for: RestaurantPhoto.self) { photo in
@@ -81,6 +85,7 @@ struct RestaurantDetailView: View {
                 .task(id: loadKey) { feed.reset(); await refresh() }
                 .onChange(of: scenePhase) { _, value in if value == .active { Task { await refresh() } } }
                 .onChange(of: store.restaurantScope) { _, _ in showReview = false; showPhoto = false; actionError = nil }
+                .onChange(of: store.helpfulScope) { _, _ in Task { await loadHelpfulStatuses() } }
                 .sheet(isPresented: $showReview) {
                     if let id = restaurantID {
                         RestaurantReviewEditor(placeID: id, name: place.name, existing: feed.myReview,
@@ -155,6 +160,7 @@ struct RestaurantDetailView: View {
                 Button { Task { await store.toggleCityFavorite(place) } } label: {
                     Label(store.isCityFavorite(place) ? "Запазено" : "Запази", systemImage: store.isCityFavorite(place) ? "heart.fill" : "heart")
                 }.buttonStyle(CategoryButtonStyle(category: category, prominent: false)).disabled(!store.canSaveCityFavorite)
+                if let phone = place.phoneURL { Link(destination: phone) { Label("Обади се", systemImage: "phone.fill") }.buttonStyle(CategoryButtonStyle(category: category, prominent: false)) }
                 if let website { Link(destination: website) { Label("Уебсайт", systemImage: "globe") }.buttonStyle(CategoryButtonStyle(category: category, prominent: false)) }
             }
         }
@@ -162,6 +168,8 @@ struct RestaurantDetailView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 18) {
             googleReviewsCard
+            ClosingSoonNotice(hours: place.walkingDestination.hours)
+            PlaceFeaturesCard(place: place)
             VStack(alignment: .leading, spacing: 16) {
                 Label(place.address.isEmpty ? "Виж мястото на картата" : place.address, systemImage: "mappin.and.ellipse")
                 Divider()
@@ -181,7 +189,7 @@ struct RestaurantDetailView: View {
             contributeButtons
             if let first = feed.reviews.first {
                 HStack { Text("Последно ревю").font(.title3.bold()); Spacer(); Button("Всички") { section = .reviews } }
-                RestaurantReviewCard(review: first)
+                RestaurantReviewCard(review: first, onHelpfulReceipt: { feed.applyHelpful($0) })
             }
             Text("\(place.source.title) · Снимките и оценките са от посетители на това приложение.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -236,23 +244,43 @@ struct RestaurantDetailView: View {
         }
     }
     private var visibleCommunityReviews: [RestaurantReview] {
-        let others = feed.reviews.filter { $0.id != feed.myReview?.id }
+        let others = feed.reviews.filter { $0.id != feed.myReview?.id }.sorted { a, b in
+            if reviewSort == "Най-полезни", a.helpfulCount != b.helpfulCount { return a.helpfulCount > b.helpfulCount }
+            if reviewSort == "Най-високи", a.rating != b.rating { return a.rating > b.rating }
+            return a.updated_at > b.updated_at
+        }
         return reviewSource == .all ? Array(others.prefix(3)) : others
     }
     private var communityReviewList: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Label("От приложението", systemImage: "person.2.fill").font(.title3.bold())
+            HStack {
+                Label("От приложението", systemImage: "person.2.fill").font(.title3.bold())
+                Spacer()
+                Menu {
+                    Picker("Подреди", selection: $reviewSort) {
+                        Text("Най-нови").tag("Най-нови")
+                        Text("Най-полезни").tag("Най-полезни")
+                        Text("Най-високи").tag("Най-високи")
+                    }
+                } label: {
+                    Label(reviewSort, systemImage: "arrow.up.arrow.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(category.ink)
+                        .padding(.horizontal, 12).frame(minHeight: 38)
+                        .background(category.ink.opacity(0.10), in: Capsule())
+                }
+            }
             if feed.loaded && feed.reviews.isEmpty { empty("Бъди първият тук", detail: "Напиши първото ревю в приложението. Google мненията са в секцията по-горе.", symbol: "star.bubble") }
             if let mine = feed.myReview {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Твоето ревю").font(.headline)
-                    RestaurantReviewCard(review: mine)
+                    RestaurantReviewCard(review: mine, onHelpfulReceipt: { feed.applyHelpful($0) })
                     RestaurantDeleteButton(id: mine.id, photo: false) { Task { await refresh() } }
                 }
             }
             ForEach(visibleCommunityReviews) { review in
                 VStack(alignment: .leading, spacing: 10) {
-                    RestaurantReviewCard(review: review)
+                    RestaurantReviewCard(review: review, onHelpfulReceipt: { feed.applyHelpful($0) })
                     if store.isAdmin { RestaurantDeleteButton(id: review.id, photo: false) { Task { await refresh() } } }
                 }
             }
@@ -326,6 +354,19 @@ struct RestaurantDetailView: View {
         guard let id = restaurantID else { return }
         let scope = store.restaurantScope
         await feed.load(page: page) { r, p in try await store.loadRestaurant(id, reviewOffset: r, photoOffset: p, scope: scope) }
+        await loadHelpfulStatuses()
+    }
+    private func loadHelpfulStatuses() async {
+        guard store.configured else { return }
+        let scope = store.helpfulScope
+        var ids = feed.reviews.map(\.id)
+        if let myID = feed.myReview?.id, !ids.contains(myID) { ids.insert(myID, at: 0) }
+        guard !ids.isEmpty else { return }
+        do {
+            let receipts = try await store.loadReviewHelpful(kind: .restaurant, reviewIDs: Array(ids.prefix(100)), scope: scope)
+            guard scope == store.helpfulScope else { return }
+            for receipt in receipts { feed.applyHelpful(receipt) }
+        } catch { }
     }
 }
 
@@ -361,12 +402,15 @@ private struct RestaurantAuthor: View {
 private struct RestaurantReviewCard: View {
     let review: RestaurantReview
     var expanded = false
+    var onHelpfulReceipt: ((ReviewHelpfulStatus) -> Void)? = nil
+    @EnvironmentObject private var store: AppStore
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             RestaurantAuthor(id: review.author_id, name: review.author_name)
             Label("Приложението", systemImage: "person.2").font(.caption).foregroundStyle(.secondary)
             if expanded { content }
             else { NavigationLink(value: review) { content }.buttonStyle(.plain) }
+            helpfulButton
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).appCard(cornerRadius: 22)
     }
     private var content: some View {
@@ -379,6 +423,45 @@ private struct RestaurantReviewCard: View {
             if !review.comment.isEmpty { Text(review.comment).font(.body).lineLimit(expanded ? nil : 3).frame(maxWidth: .infinity, alignment: .leading) }
             if !expanded { Label("Цялото ревю", systemImage: "chevron.right").font(.caption.bold()).foregroundStyle(EventCategory.restaurants.ink) }
         }.contentShape(Rectangle())
+    }
+    private var helpfulButton: some View {
+        let isPending = store.pendingHelpfulReviews.contains(AppStore.helpfulKey(kind: .restaurant, reviewID: review.id))
+        let isOwn = review.author_id.lowercased() == store.userID?.lowercased() && store.userID != nil
+        let voted = review.markedHelpful
+        let ink = EventCategory.restaurants.ink
+        let color = EventCategory.restaurants.color
+        return Button {
+            let scope = store.helpfulScope
+            Task {
+                do {
+                    let receipt = try await store.setReviewHelpful(kind: .restaurant, reviewID: review.id, helpful: !voted, scope: scope)
+                    guard scope == store.helpfulScope else { return }
+                    onHelpfulReceipt?(receipt)
+                } catch is CancellationError { }
+                catch { store.errorMessage = error.localizedDescription }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: voted ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    .symbolEffect(.bounce, value: voted)
+                Text("Полезно")
+                if review.helpfulCount > 0 {
+                    Text("\(review.helpfulCount)")
+                        .font(.caption.bold().monospacedDigit())
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(voted ? Color.white.opacity(0.24) : ink.opacity(0.14), in: Capsule())
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .foregroundStyle(voted ? .white : ink)
+            .background(voted ? AnyShapeStyle(color.gradient) : AnyShapeStyle(ink.opacity(0.10)), in: Capsule())
+        }
+        .buttonStyle(CardPressButtonStyle(scale: 0.94))
+        .disabled(isPending || !store.canSave || store.profile == nil || isOwn)
+        .accessibilityLabel("Полезно ревю, \(review.helpfulCount) гласа")
+        .accessibilityAddTraits(voted ? .isSelected : [])
     }
 }
 
@@ -405,7 +488,7 @@ private struct RestaurantPhotoPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let bytes = image ?? photo.thumbnail, let bitmap = UIImage(data: bytes) {
-                    Image(uiImage: bitmap).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 22))
+                    ZoomablePhotoView(image: bitmap)
                 }
                 RestaurantAuthor(id: photo.author_id, name: photo.author_name)
                 if let date = RestaurantContribution.date(photo.created_at) { Text(date, style: .date).font(.subheadline).foregroundStyle(.secondary) }

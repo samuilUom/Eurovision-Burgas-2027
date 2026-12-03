@@ -4,7 +4,18 @@ import MapKit
 
 @MainActor
 final class WalkingRoute: ObservableObject {
+    // Compatibility for existing one-leg UI. Waypoint UI must render every leg.
     @Published var route: MKRoute?
+    @Published private(set) var legs: [MKRoute] = []
+    @Published private(set) var waypoint: CLLocationCoordinate2D?
+    var totalDistance: CLLocationDistance { legs.reduce(0) { $0 + $1.distance } }
+    var totalExpectedTravelTime: TimeInterval { legs.reduce(0) { $0 + $1.expectedTravelTime } }
+    var steps: [MKRoute.Step] { legs.flatMap(\.steps) }
+    @Published private(set) var stopover: Toilet?
+    func calculate(from location: CLLocation, destinations: [Toilet], stopover: Toilet?) async {
+        await calculate(from: location, destinations: destinations, via: stopover?.coordinate)
+        if waypoint?.latitude == stopover?.latitude && waypoint?.longitude == stopover?.longitude { self.stopover = stopover }
+    }
     @Published var destination: Toilet?
     @Published var origin: CLLocationCoordinate2D?
     @Published var loading = false
@@ -23,65 +34,73 @@ final class WalkingRoute: ObservableObject {
 
     func cancel() {
         requestID = UUID()
-        timeoutTask?.cancel()
-        timeoutTask = nil
-        directions?.cancel()
-        directions = nil
+        timeoutTask?.cancel(); timeoutTask = nil
+        directions?.cancel(); directions = nil
         loading = false
     }
     func reset() {
         cancel()
-        route = nil
-        error = nil
-        destination = nil
-        origin = nil
+        route = nil; legs = []; waypoint = nil; stopover = nil
+        error = nil; destination = nil; origin = nil
     }
-    func calculate(from location: CLLocation, destinations: [Toilet]) async {
+    func calculate(from location: CLLocation, destinations: [Toilet], via waypoint: CLLocationCoordinate2D? = nil) async {
         reset()
-        guard let target = RouteSelection.nearest(in: destinations, to: location) else {
+        guard CLLocationCoordinate2DIsValid(location.coordinate),
+              let target = RouteSelection.nearest(in: destinations, to: location),
+              let plan = WalkingRoutePlan.legs(from: location.coordinate, to: target.coordinate, via: waypoint) else {
             error = "Няма налични места за този маршрут."
             return
         }
-        destination = target
-        origin = location.coordinate
+        destination = target; origin = location.coordinate; self.waypoint = waypoint
         loading = true
         let id = requestID
-        let request = MKDirections.Request()
-        request.source = MKMapItem(placemark: MKPlacemark(coordinate: location.coordinate))
-        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: target.coordinate))
-        request.transportType = .walking
-        request.requestsAlternateRoutes = false
-        let service = MKDirections(request: request)
-        directions = service
+        // One deadline for the entire trip, not a fresh timeout per leg.
         timeoutTask = Task { [weak self, timeoutNanoseconds] in
             do { try await Task.sleep(nanoseconds: timeoutNanoseconds) } catch { return }
             guard let self, self.requestID == id, self.loading else { return }
-            self.requestID = UUID()
-            self.directions?.cancel()
-            self.directions = nil
-            self.loading = false
+            self.cancel()
             self.error = "Изчисляването отнема твърде дълго. Натиснете „Опитай отново“."
         }
-        do {
-            let routes = try await calculateRoutes(service)
-            guard id == requestID, !Task.isCancelled else { return }
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            directions = nil
-            guard let route = routes.min(by: { $0.expectedTravelTime < $1.expectedTravelTime }) else {
+        defer {
+            if id == requestID {
+                timeoutTask?.cancel(); timeoutTask = nil
+                directions?.cancel(); directions = nil
                 loading = false
-                error = "За това място не е намерен пешеходен маршрут."
-                return
             }
-            self.route = route
-            loading = false
-            directions = nil
-        } catch {
+        }
+        do {
+            var completed: [MKRoute] = []
+            for leg in plan {
+                try Task.checkCancellation()
+                guard id == requestID else { return }
+                let request = MKDirections.Request()
+                request.source = MKMapItem(placemark: MKPlacemark(coordinate: leg.origin))
+                request.destination = MKMapItem(placemark: MKPlacemark(coordinate: leg.destination))
+                request.transportType = .walking
+                request.requestsAlternateRoutes = false
+                let service = MKDirections(request: request)
+                directions = service
+                let candidates = try await withTaskCancellationHandler {
+                    try await calculateRoutes(service)
+                } onCancel: { [self] in
+                    Task { @MainActor in
+                        guard self.requestID == id else { return }
+                        self.cancel()
+                    }
+                }
+                try Task.checkCancellation()
+                guard id == requestID else { return }
+                guard let best = candidates.min(by: { $0.expectedTravelTime < $1.expectedTravelTime }) else {
+                    error = "За това място не е намерен пешеходен маршрут."
+                    return
+                }
+                completed.append(best)
+            }
+            // Publish atomically; a failed second leg never appears as a complete trip.
+            legs = completed; route = completed.first
+        } catch is CancellationError { }
+        catch {
             guard id == requestID, !Task.isCancelled else { return }
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            loading = false
-            directions = nil
             if let mapError = error as? MKError, mapError.code == .directionsNotFound {
                 self.error = "За това място няма наличен пешеходен маршрут. Опитайте друго място от картата."
             } else {
@@ -99,6 +118,8 @@ struct RouteView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var sharedLocation: LocationService
     @StateObject private var location = LocationService()
     @StateObject private var walking = WalkingRoute()
@@ -108,15 +129,42 @@ struct RouteView: View {
     @State private var lastRouteLocation: CLLocation?
     @State private var lastRouteDate = Date.distantPast
     @State private var selectedDestination: Toilet?
+    @State private var selectedStopover: Toilet?
+    @State private var showStopoverPicker = false
     @State private var calculation: Task<Void, Never>?
+
+    private var candidateStopovers: [Toilet] {
+        let targetID = (walking.destination ?? selectedDestination ?? destinations.first)?.id
+        let allCandidates = store.toilets
+            + store.sharedPlaces.map { $0.place.walkingDestination }
+            + HealthcareDirectory.places.map(\.walkingDestination)
+        var seen = Set<String>()
+        return allCandidates.filter { item in
+            item.id != targetID
+                && CLLocationCoordinate2DIsValid(item.coordinate)
+                && seen.insert("\(item.name)|\(String(format: "%.4f,%.4f", item.latitude, item.longitude))").inserted
+        }.sorted { a, b in
+            let ref = location.location ?? sharedLocation.location
+            let da = a.distance(from: ref) ?? .infinity
+            let db = b.distance(from: ref) ?? .infinity
+            return da == db ? a.name < b.name : da < db
+        }
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 Map(position: $position, bounds: MapCameraBounds(minimumDistance: 100, maximumDistance: 3000)) {
                     UserAnnotation()
+                    if let stop = walking.stopover ?? selectedStopover {
+                        Marker("Спирка: \(stop.name)", systemImage: "flag.checkered", coordinate: stop.coordinate).tint(EventTheme.pink)
+                    } else if let waypoint = walking.waypoint {
+                        Marker("Междинна спирка", systemImage: "flag.checkered", coordinate: waypoint).tint(EventTheme.pink)
+                    }
                     if let target = walking.destination { Marker(target.name, coordinate: target.coordinate).tint(category.color) }
-                    if let route = walking.route { MapPolyline(route.polyline).stroke(category.color, lineWidth: 6) }
+                    ForEach(Array(walking.legs.enumerated()), id: \.offset) { index, leg in
+                        MapPolyline(leg.polyline).stroke(index == 0 ? category.color : EventTheme.pink, lineWidth: 6)
+                    }
                 }
                 .mapControls { MapCompass(); MapScaleView(); MapUserLocationButton() }
                 .frame(minHeight: 180)
@@ -158,19 +206,20 @@ struct RouteView: View {
                             }
                             if target.isDemo { DemoNotice() }
                         }
+                        stopoverControl
                         if nearest {
                             Text("Избрано е най-близкото място по права линия сред резултатите от филтрите.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        if let route = walking.route {
+                        if !walking.legs.isEmpty {
                             HStack(spacing: 12) {
-                                routeMetric(String(format: "%.1f км", route.distance / 1000), subtitle: "разстояние", symbol: "figure.walk")
-                                routeMetric("≈ \(max(1, Int(ceil(route.expectedTravelTime / 60)))) мин", subtitle: "пеша", symbol: "clock")
+                                routeMetric(String(format: "%.1f км", walking.totalDistance / 1000), subtitle: walking.legs.count > 1 ? "общо разстояние (\(walking.legs.count) отсечки)" : "разстояние", symbol: "figure.walk")
+                                routeMetric("≈ \(max(1, Int(ceil(walking.totalExpectedTravelTime / 60)))) мин", subtitle: "пеша", symbol: "clock")
                             }
                             Text("Позицията Ви се обновява на живо. Маршрутът се обновява при придвижване. След местене на картата натиснете стрелката за местоположение, за да Ви следва отново. Няма гласови инструкции.")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text("Стъпка по стъпка").font(.headline).padding(.top, 4)
-                            ForEach(Array(route.steps.filter { !$0.instructions.isEmpty }.enumerated()), id: \.offset) { index, step in
+                            ForEach(Array(walking.steps.filter { !$0.instructions.isEmpty }.enumerated()), id: \.offset) { index, step in
                                 HStack(alignment: .top, spacing: 12) {
                                     Text("\(index + 1)").font(.subheadline.bold())
                                         .foregroundStyle(category.ink).frame(width: 36, height: 36)
@@ -196,6 +245,14 @@ struct RouteView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Затвори") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { Button("Обнови") { refresh() }.disabled(location.isLocating || walking.loading) }
             }
+            .sheet(isPresented: $showStopoverPicker) {
+                StopoverPickerSheet(candidates: candidateStopovers, selected: selectedStopover, userLocation: location.location ?? sharedLocation.location) { chosen in
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.78)) {
+                        selectedStopover = chosen
+                    }
+                    refresh()
+                }
+            }
             .onAppear { startNavigation() }
             .onReceive(location.$location) { value in
                 guard scenePhase != .background, let value else { return }
@@ -215,6 +272,54 @@ struct RouteView: View {
                 calculation?.cancel()
                 walking.cancel()
             }
+        }
+    }
+    @ViewBuilder private var stopoverControl: some View {
+        if let stop = selectedStopover {
+            HStack(spacing: 12) {
+                Image(systemName: "flag.checkered")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(EventTheme.pink.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Спирка по пътя: \(stop.name)").font(.subheadline.bold())
+                    if !stop.address.isEmpty {
+                        Text(stop.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Button {
+                    showStopoverPicker = true
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption.bold())
+                        .frame(width: 34, height: 34)
+                        .background(EventTheme.pink.opacity(0.12), in: Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Смени междинната спирка")
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                        selectedStopover = nil
+                    }
+                    refresh()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.bold())
+                        .frame(width: 34, height: 34)
+                        .background(Color.secondary.opacity(0.14), in: Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Премахни междинната спирка")
+            }
+            .padding(12)
+            .appCard(cornerRadius: 16)
+        } else if !candidateStopovers.isEmpty {
+            Button {
+                showStopoverPicker = true
+            } label: {
+                Label("+ Добави спирка по пътя", systemImage: "flag.checkered")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AppSecondaryButtonStyle(color: category.color, ink: category.ink))
+            .disabled(walking.loading)
         }
     }
     private func routeMetric(_ value: String, subtitle: String, symbol: String) -> some View {
@@ -241,19 +346,78 @@ struct RouteView: View {
             selectedDestination = RouteSelection.nearest(in: destinations, to: value)
         }
         let targets = selectedDestination.map { [$0] } ?? destinations
+        let stopover = selectedStopover
         lastRouteLocation = value
         lastRouteDate = Date()
         calculation?.cancel()
         calculation = Task {
-            await walking.calculate(from: value, destinations: targets)
+            await walking.calculate(from: value, destinations: targets, stopover: stopover)
         }
     }
     private func refresh() {
-        if let current = location.location, RouteSelection.isRecentLocation(current) {
+        if let current = [location.location, sharedLocation.location].compactMap({ $0 }).first(where: { RouteSelection.isRecentLocation($0) }) {
             updateRoute(from: current, force: true)
         } else {
             lastRouteLocation = nil
             location.startTracking()
         }
+    }
+}
+
+private struct StopoverPickerSheet: View {
+    let candidates: [Toilet]
+    let selected: Toilet?
+    let userLocation: CLLocation?
+    let onSelect: (Toilet?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    private var filtered: [Toilet] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return candidates }
+        return candidates.filter { "\($0.name) \($0.address) \($0.kind)".localizedCaseInsensitiveContains(term) }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                if selected != nil {
+                    Button(role: .destructive) {
+                        onSelect(nil)
+                        dismiss()
+                    } label: {
+                        Label("Премахни междинната спирка", systemImage: "xmark.circle.fill")
+                    }
+                }
+                ForEach(filtered) { item in
+                    Button {
+                        onSelect(item)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: item.id == selected?.id ? "checkmark.circle.fill" : "flag.checkered")
+                                .foregroundStyle(item.id == selected?.id ? EventTheme.pink : Theme.teal)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.name).font(.headline).foregroundStyle(.primary)
+                                if !item.address.isEmpty {
+                                    Text(item.address).font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let dist = item.distance(from: userLocation) {
+                                    Text(dist < 1000 ? "\(Int(dist)) м от Вас" : String(format: "%.1f км от Вас", dist / 1000))
+                                        .font(.caption2.bold()).foregroundStyle(Theme.teal)
+                                }
+                            }
+                            Spacer()
+                        }.padding(.vertical, 4)
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Търси тоалетна, аптека, магазин…")
+            .navigationTitle("Спирка по пътя")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отказ") { dismiss() }
+                }
+            }
+        }.presentationDetents([.medium, .large])
     }
 }

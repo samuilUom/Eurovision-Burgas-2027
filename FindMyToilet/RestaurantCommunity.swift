@@ -9,6 +9,12 @@ struct RestaurantReview: Decodable, Identifiable, Hashable {
     let comment: String
     let updated_at: String
     var author_name: String?
+    var helpful: ReviewHelpfulStatus?
+    enum CodingKeys: String, CodingKey {
+        case id, place_id, author_id, rating, comment, updated_at, author_name
+    }
+    var helpfulCount: Int { helpful?.count ?? 0 }
+    var markedHelpful: Bool { helpful?.voted ?? false }
 }
 
 struct RestaurantPhoto: Decodable, Identifiable, Hashable {
@@ -130,6 +136,16 @@ final class RestaurantFeed: ObservableObject {
     private var photoOffset = 0
     var moreReviews: Bool { reviewOffset < reviewCount }
     var morePhotos: Bool { photoOffset < photoCount }
+
+    // Invoke after the store's scope-checked request; repeated receipts replace,
+    // rather than increment, the count. Never use a toilet receipt on this feed.
+    func applyHelpful(_ status: ReviewHelpfulStatus) {
+        guard status.kind == .restaurant else { return }
+        if let index = reviews.firstIndex(where: { $0.id == status.reviewID }) {
+            reviews[index].helpful = status
+        }
+        if myReview?.id == status.reviewID { myReview?.helpful = status }
+    }
 
     func reset() {
         generation = UUID(); loading = false; loaded = false; failure = nil

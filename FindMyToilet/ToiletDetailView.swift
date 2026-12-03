@@ -6,6 +6,7 @@ struct ToiletDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .largeTitle) private var ratingSize = 52.0
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused: Toilet
     private var toilet: Toilet { store.toilets.first { $0.id == focused.id } ?? focused }
     @State private var mapSelection: String?
@@ -43,6 +44,7 @@ struct ToiletDetailView: View {
             (!photosOnly || !review.photos.isEmpty) &&
             (starFilter == nil || review.average.map { Int($0.rounded()) } == starFilter)
         }.sorted { a, b in
+            if reviewSort == "Най-полезни", a.helpfulCount != b.helpfulCount { return a.helpfulCount > b.helpfulCount }
             if reviewSort == "Най-високи", a.average != b.average { return (a.average ?? -1) > (b.average ?? -1) }
             if reviewSort == "Най-ниски", a.average != b.average { return (a.average ?? 6) < (b.average ?? 6) }
             return a.updatedAt > b.updatedAt
@@ -66,10 +68,11 @@ struct ToiletDetailView: View {
                                 Text("Ревюта").tag(1)
                                 Text("Снимки").tag(2)
                             }.pickerStyle(.segmented).padding(.vertical, 2)
-                            if selectedSection == 0 { overview }
-                            else if selectedSection == 1 { reviewSection }
-                            else { photoSection }
+                            if selectedSection == 0 { overview.transition(.opacity) }
+                            else if selectedSection == 1 { reviewSection.transition(.opacity) }
+                            else { photoSection.transition(.opacity) }
                         }
+                        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: selectedSection)
                         .padding(20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -133,6 +136,13 @@ struct ToiletDetailView: View {
             .confirmationDialog("Изтриване на обекта и всички свързани ревюта, любими и сигнали?", isPresented: $confirmDeleteToilet, titleVisibility: .visible) {
                 Button("Изтрий за всички", role: .destructive) { Task { if await store.deleteToilet(toilet.id) { dismiss() } } }
             }
+            .task(id: "\(store.helpfulScope)|\(focused.id)|\(reviews.map(\.id.uuidString).joined(separator: ","))") {
+                guard store.configured else { return }
+                let scope = store.helpfulScope
+                let ids = Array(reviews.map(\.id).prefix(100))
+                guard !ids.isEmpty else { return }
+                _ = try? await store.loadReviewHelpful(kind: .toilet, reviewIDs: ids, scope: scope)
+            }
             .onChange(of: store.toilets.map(\.id)) { _, ids in if !ids.contains(focused.id) { dismiss() } }
             .storeError()
         }
@@ -192,6 +202,7 @@ struct ToiletDetailView: View {
                 }.buttonStyle(AppPrimaryButtonStyle())
                 Button { Task { await store.toggleFavorite(toilet.id) } } label: {
                     Label(store.isFavorite(toilet.id) ? "Запазено" : "Запази", systemImage: store.isFavorite(toilet.id) ? "bookmark.fill" : "bookmark")
+                        .symbolEffect(.bounce, value: store.isFavorite(toilet.id))
                 }.buttonStyle(AppSecondaryButtonStyle()).disabled(!store.canSave)
                 Button { showReview = true } label: { Label("Оцени", systemImage: "star") }
                     .buttonStyle(AppSecondaryButtonStyle()).disabled(!store.canSave)
@@ -243,6 +254,16 @@ struct ToiletDetailView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 18) {
             PlaceHoursCard(toilet: toilet)
+            ClosingSoonNotice(hours: toilet.hours)
+            if let latest = reviews.map(\.updatedAt).filter({ $0 <= .now }).max() {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.teal)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Последно мнение: \(latest.formatted(date: .abbreviated, time: .omitted))").font(.subheadline.bold())
+                        Text("Мнение от посетител, не потвърдена проверка. Наличностите може да са променени.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16).appCard()
+            }
             section("Цена") {
                 HStack(alignment: .top, spacing: 16) {
                     Image(systemName: toilet.price == 0 ? "gift.fill" : "creditcard.fill")
@@ -427,6 +448,7 @@ struct ToiletDetailView: View {
                 Menu {
                     Picker("Подреди", selection: $reviewSort) {
                         Text("Най-нови").tag("Най-нови")
+                        Text("Най-полезни").tag("Най-полезни")
                         Text("Най-високи").tag("Най-високи")
                         Text("Най-ниски").tag("Най-ниски")
                     }
@@ -504,10 +526,50 @@ struct ToiletDetailView: View {
                     }.foregroundStyle(Theme.teal).frame(minHeight: 44)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
+            HStack {
+                helpfulButton(review)
+                Spacer()
+            }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).appCard()
             .id(review.id)
             .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(
                 highlightedReviewID == review.id ? Theme.teal : .clear, lineWidth: 2).allowsHitTesting(false))
+    }
+
+    private func helpfulButton(_ review: Review) -> some View {
+        let isPending = store.pendingHelpfulReviews.contains(AppStore.helpfulKey(kind: .toilet, reviewID: review.id))
+        let isOwn = review.authorID == store.userID && store.userID != nil
+        let voted = review.markedHelpful
+        return Button {
+            let scope = store.helpfulScope
+            Task {
+                do {
+                    _ = try await store.setReviewHelpful(kind: .toilet, reviewID: review.id, helpful: !voted, scope: scope)
+                } catch is CancellationError { }
+                catch { store.errorMessage = error.localizedDescription }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: voted ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    .symbolEffect(.bounce, value: voted)
+                Text("Полезно")
+                if review.helpfulCount > 0 {
+                    Text("\(review.helpfulCount)")
+                        .font(.caption.bold().monospacedDigit())
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(voted ? Color.white.opacity(0.24) : Theme.teal.opacity(0.12), in: Capsule())
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .foregroundStyle(voted ? .white : Theme.teal)
+            .background(voted ? AnyShapeStyle(Theme.teal.gradient) : AnyShapeStyle(Theme.softTeal), in: Capsule())
+        }
+        .buttonStyle(CardPressButtonStyle(scale: 0.94))
+        .disabled(isPending || !store.canSave || store.profile == nil || isOwn)
+        .accessibilityLabel("Полезно ревю, \(review.helpfulCount) гласа")
+        .accessibilityAddTraits(voted ? .isSelected : [])
     }
 
     @ViewBuilder private func previewStars(_ review: Review) -> some View {
@@ -573,6 +635,7 @@ struct ToiletDetailView: View {
                 Divider()
                 Text(review.comment).font(.body).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             }
+            helpfulButton(review)
         }
         section("Оценки и удобства") {
             ForEach(Criterion.allCases) { criterion in
@@ -847,9 +910,7 @@ private struct ReviewPhotoViewer: View {
                     ForEach(Array(review.photos.enumerated()), id: \.offset) { index, data in
                         if let image = UIImage(data: data) {
                             VStack(alignment: .leading, spacing: 14) {
-                                Image(uiImage: image).resizable().scaledToFit()
-                                    .frame(maxWidth: .infinity)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                ZoomablePhotoView(image: image)
                                     .overlay(alignment: .topTrailing) {
                                         Text("\(index + 1) / \(review.photos.count)").font(.caption.weight(.semibold))
                                             .padding(.horizontal, 10).padding(.vertical, 7)
@@ -887,5 +948,52 @@ private struct ReviewPhotoViewer: View {
         .navigationTitle("Снимки").navigationBarTitleDisplayMode(.inline)
         .sheet(item: $author) { PublicProfileView(userID: $0.id) }
         .tint(Theme.teal)
+    }
+}
+
+struct ZoomablePhotoView: View {
+    let image: UIImage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var scale: CGFloat = 1.0
+    @State private var gestureScale: CGFloat = 1.0
+    private var effectiveScale: CGFloat { min(max(scale * gestureScale, 1.0), 3.0) }
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: .infinity)
+            .scaleEffect(effectiveScale)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(alignment: .bottomLeading) {
+                if effectiveScale > 1.05 {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                            scale = 1.0
+                            gestureScale = 1.0
+                        }
+                    } label: {
+                        Label("1×", systemImage: "arrow.down.right.and.arrow.up.left")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(10)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .onTapGesture(count: 2) {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
+                    scale = scale > 1.1 ? 1.0 : 2.2
+                }
+            }
+            .gesture(
+                MagnifyGesture()
+                    .onChanged { value in gestureScale = value.magnification }
+                    .onEnded { value in
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.80)) {
+                            scale = min(max(scale * value.magnification, 1.0), 3.0)
+                            gestureScale = 1.0
+                        }
+                    }
+            )
     }
 }

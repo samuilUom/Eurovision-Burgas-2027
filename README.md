@@ -17,6 +17,22 @@ The app has a Bulgarian interface and combines an interactive city map with comm
 | EV charging | Charging locations and links to their operators |
 | Transport | Stops, walking directions and access to Burgasbus information |
 
+## Personal city guide additions
+
+- **My programme:** add, edit and delete personal events; see the ongoing/next plan on the event home screen; optionally request a local reminder 30 minutes before. Dates use Burgas time. No official event dates are invented.
+- **Preparation:** a custom checklist with progress and a share action. Existing checklist ticks are preserved.
+- **Favourites:** category browsing, private collections and notes, name/distance sorting, a mixed-category map, and sharing names/addresses/map links without private notes.
+- **Map:** native clusters, zoom-to-group, a picker for overlapping places, optional satellite view from More, and approximate walking/distance labels. Estimates use straight-line distance; actual routes remain in the existing navigator.
+- **Place details:** category-specific optional information (menu/booking links and cuisine; ATM bank/services/access; shop type/payment; health phone/services/languages; fuel types/facilities; EV connectors/power/operator; transport route labels).
+- **Freshness:** last visitor review on toilets; closing-soon notice based on known schedules, including overnight and overlapping shifts.
+- **Profile / More:** private contribution milestones, a report inbox shortcut for administrators, and an offline Bulgarian/English phrasebook.
+
+Personal plans and checklists stay on the device. Collections and notes stay on that device and are separated by signed-in account and backend. These local additions are not cross-device sync. Favourite places retain their existing cloud sync. Shared place details use the optional migration below.
+
+**One manual database step:** run [Backend/place-features.sql](Backend/place-features.sql) in the existing Supabase project to enable saving shared category details. This adds one nullable column and keeps the current permissions: users add their own places; administrators edit existing places. Until then, existing records remain readable and places can still be saved without the new details. The app explains a missing setup instead of blaming Wi-Fi. This script has not been run against the live project.
+
+Live bus feeds, real-time charger availability, verified official event schedules, booking/payment transactions and a full English translation are not activated by these changes. See [the selected feature scope](FEATURES.md).
+
 ## Features
 
 - **Interactive map:** browse by category, search for places, and explore the area after moving the map.
@@ -44,12 +60,12 @@ The app targets **iOS 17 or later** and uses no third-party Swift packages.
 
 ## Run the app
 
-1. Clone this repository and open [FindMyToilet.xcodeproj](FindMyToilet.xcodeproj) in Xcode with an iOS 17 or later SDK.
-2. Select the **FindMyToilet** scheme and an iPhone simulator or connected iPhone.
+1. Clone this repository and open [Eurovision Burgas 2027.xcodeproj](Eurovision%20Burgas%202027.xcodeproj) in Xcode with an iOS 17 or later SDK.
+2. Select the **Eurovision Burgas 2027** scheme and an iPhone simulator or connected iPhone.
 3. For a physical iPhone, select your development team under **Signing & Capabilities**.
 4. Press **Run** or **⌘R**.
 
-The Xcode project and scheme retain the original **FindMyToilet** name; the app is displayed as **Eurovision Burgas 2027**.
+The Xcode project, scheme and app are named **Eurovision Burgas 2027**. Internal Swift source/module names remain `FindMyToilet` for compatibility.
 
 Shared features use a configured Supabase backend. Connection instructions and database permissions are documented in [Backend setup](Backend/SETUP.md). Feature-specific database scripts and guides are in [Backend](Backend).
 
@@ -58,7 +74,7 @@ Shared features use a configured Supabase backend. Connection instructions and d
 | Folder | Contents |
 | --- | --- |
 | [FindMyToilet](FindMyToilet) | Swift source, app assets and configuration |
-| [FindMyToilet.xcodeproj](FindMyToilet.xcodeproj) | Xcode project and shared scheme |
+| [Eurovision Burgas 2027.xcodeproj](Eurovision%20Burgas%202027.xcodeproj) | Xcode project and shared scheme |
 | [FindMyToiletTests](FindMyToiletTests) | App regression tests |
 | [Backend](Backend) | Supabase setup, feature migrations, source catalogues and transport integration |
 | [Database](Database) | Local database schema |

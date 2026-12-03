@@ -25,6 +25,7 @@ struct CommunityPlace: Codable, Identifiable, Equatable {
     var notes: String
     var is_nonstop: Bool?
     var hours: [OpeningInterval]? = nil
+    var features: [String: String]? = nil
 
     static let categories: [EventCategory] = [.restaurants, .atms, .shopping, .hospitals, .pharmacies, .fuel, .charging, .transport]
     var coordinate: CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
@@ -37,6 +38,7 @@ struct CommunityPlace: Codable, Identifiable, Equatable {
         if let website, SavedCityPlace.safeWebsite(website) == nil { return "Въведи пълен уеб адрес с https:// или http://." }
         if !category.supportsNonstop && is_nonstop != nil { return "Денонощният режим е за магазини, аптеки и места за зареждане." }
         if let hours, !OpeningSchedule.isValid(hours) { return "Провери работните часове. За цял ден избери 24 часа." }
+        if let features, !PlaceFeatures.isValid(features, category: category) { return "Провери подробностите: до 200 знака на поле и валидни уеб адреси до 1024 знака." }
         return nil
     }
     var place: CityPlace {
@@ -44,7 +46,7 @@ struct CommunityPlace: Codable, Identifiable, Equatable {
         item.name = name
         item.url = website.flatMap(URL.init(string:))
         return CityPlace(item: item, category: category, savedAddress: address,
-                         source: .community, sourceID: id, notes: notes, isNonstop: is_nonstop, hours: hours)
+                         source: .community, sourceID: id, notes: notes, isNonstop: is_nonstop, hours: hours, features: features)
     }
 }
 

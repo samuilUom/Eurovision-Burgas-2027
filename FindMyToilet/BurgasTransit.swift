@@ -53,6 +53,8 @@ final class BurgasTransitStore: ObservableObject {
     @Published private(set) var vehicles: [BurgasLiveBus] = []
     @Published private(set) var status = "Официалните данни на Бургасбус още не са свързани."
     @Published private(set) var checkedAt = Date()
+    // Last successful fetch, distinct from the timestamp of an individual GPS fix.
+    @Published private(set) var lastUpdated: Date?
     @Published private(set) var loading = false
     private var generation = UUID()
     private var scope: String?
@@ -61,7 +63,7 @@ final class BurgasTransitStore: ObservableObject {
              live loadLive: () async throws -> BurgasLiveSnapshot?, interval: Duration = .seconds(20)) async {
         let current = UUID()
         generation = current
-        if scope != newScope { stops = []; vehicles = []; scope = newScope }
+        if scope != newScope { lastUpdated = nil; stops = []; vehicles = []; scope = newScope }
         vehicles = []
         guard !newScope.isEmpty, !Task.isCancelled else { loading = false; return }
         loading = true
@@ -86,6 +88,7 @@ final class BurgasTransitStore: ObservableObject {
             guard generation == current, !Task.isCancelled else { return }
             var seen = Set<String>()
             stops = fetched.filter { $0.isValid && seen.insert($0.id).inserted }
+            lastUpdated = .now
         } catch {
             guard generation == current, !Task.isCancelled else { return }
             loading = false
@@ -98,6 +101,7 @@ final class BurgasTransitStore: ObservableObject {
                 guard generation == current, !Task.isCancelled else { return }
                 checkedAt = .now
                 vehicles = snapshot?.freshVehicles(at: checkedAt) ?? []
+                lastUpdated = checkedAt
                 if !vehicles.isEmpty { status = "\(vehicles.count) автобуса · GPS до 2 минути · обновяване през 20 сек." }
                 else if stops.isEmpty { status = "Очаква свързване с официалните данни на Бургасбус." }
                 else { status = "Няма пресни GPS позиции. Официалните спирки са достъпни." }

@@ -178,6 +178,7 @@ struct ProfileView: View {
             Button { showEditor = true } label: { Label("Добави тоалетна", systemImage: "plus.circle.fill") }
                 .buttonStyle(AppPrimaryButtonStyle(color: EventTheme.accent)).disabled(!store.canSave)
         }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        Section { ContributionMilestones(places: store.myToilets.count + store.myCityPlaces.count, reviews: store.myReviews.count) }
         Section("Редактиране на профила") {
             Button { showPhotoEditor = true } label: { Label("Профилна снимка", systemImage: "person.crop.circle") }
                 .disabled(!store.canSave)
@@ -195,6 +196,7 @@ struct ProfileView: View {
                 Label("Администраторски достъп", systemImage: "checkmark.shield.fill")
                     .font(.headline).foregroundStyle(EventTheme.ink)
                 Text("Можете да редактирате всички тоалетни.").font(.subheadline)
+                NavigationLink { ReportInboxView() } label: { Label("Сигнали за преглед · \(store.data.reports.count)", systemImage: "tray.full.fill") }
                 Text("Отворете място → Общ преглед → Администрация.").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -208,6 +210,7 @@ struct ProfileView: View {
         VStack(spacing: 6) {
             Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(EventTheme.ink).accessibilityHidden(true)
             Text("\(count)").font(.title2.bold()).monospacedDigit()
+                .contentTransition(.numericText())
             Text(title).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity).padding(.vertical, 12)
             .background(EventTheme.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -221,6 +224,7 @@ struct ProfileView: View {
             Text(title).font(.subheadline.weight(.semibold))
             Spacer()
             Text("\(count)").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+                .contentTransition(.numericText())
         }.padding(.vertical, 4)
     }
     private var connectionSection: some View {

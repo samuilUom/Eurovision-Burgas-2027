@@ -111,10 +111,14 @@ final class CloudClient {
     let configuration: BackendConfiguration
     private(set) var session: AuthSession?
     private var refreshTask: Task<AuthSession, Error>?
+    private let transport: (URLRequest) async throws -> (Data, URLResponse)
 
-    init(configuration: BackendConfiguration) throws {
+    init(configuration: BackendConfiguration, session: AuthSession? = nil,
+         transport: @escaping (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }) throws {
         try configuration.validate()
         self.configuration = configuration
+        self.session = session
+        self.transport = transport
     }
     func restoreSession() async throws {
         let server = configuration.url
@@ -199,6 +203,27 @@ final class CloudClient {
             offset += page.count
         }
     }
+    func helpfulStatus(kind: ReviewKind, reviewIDs: [UUID]) async throws -> [ReviewHelpfulStatus] {
+        let ids = Array(Set(reviewIDs))
+        guard ids.count <= 100 else { throw CloudError("Зареждайте до 100 ревюта наведнъж.") }
+        guard !ids.isEmpty else { return [] }
+        struct Request: Encodable { let p_kind: ReviewKind; let p_review_ids: [UUID] }
+        let rows = try await rest("rpc/review_helpful_status", method: "POST",
+            body: JSONEncoder().encode(Request(p_kind: kind, p_review_ids: ids)), as: [ReviewHelpfulStatus].self)
+        guard rows.allSatisfy({ $0.kind == kind && ids.contains($0.reviewID) }),
+              Set(rows.map(\.reviewID)).count == rows.count else { throw CloudError("Невалиден отговор за гласовете.") }
+        return rows
+    }
+    func setReviewHelpful(kind: ReviewKind, reviewID: UUID, helpful: Bool) async throws -> ReviewHelpfulStatus {
+        guard session != nil else { throw CloudError("Влез в профила си, за да гласуваш.") }
+        struct Request: Encodable { let p_kind: ReviewKind; let p_review_id: UUID; let p_helpful: Bool }
+        let rows = try await rest("rpc/set_review_helpful", method: "POST",
+            body: JSONEncoder().encode(Request(p_kind: kind, p_review_id: reviewID, p_helpful: helpful)),
+            as: [ReviewHelpfulStatus].self)
+        guard rows.count == 1, let receipt = rows.first, receipt.kind == kind,
+              receipt.reviewID == reviewID, receipt.voted == helpful else { throw CloudError("Гласът не е потвърден. Опитай отново.") }
+        return receipt
+    }
     func rest<T: Decodable>(_ table: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil,
                             prefer: String? = nil, as type: T.Type) async throws -> T {
         let data = try await request(path: "/rest/v1/\(table)", method: method, query: query, body: body, token: try await token(), prefer: prefer)
@@ -217,7 +242,7 @@ final class CloudClient {
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let prefer { request.setValue(prefer, forHTTPHeaderField: "Prefer") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw CloudError("Сървърът не отговори.") }
         guard (200...299).contains(http.statusCode) else {
             throw CloudError.serverResponse(status: http.statusCode, data: data)

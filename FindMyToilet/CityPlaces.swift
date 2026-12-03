@@ -12,8 +12,12 @@ struct CityPlace: Identifiable {
     var isNonstop: Bool? = nil
     var hours: [OpeningInterval]? = nil
     var phoneNumber: String? = nil
+    var features: [String: String]? = nil
+    // Structured evidence only; unknown is never treated as free or accessible.
+    var price: Double? = nil
+    var wheelchairAccessible: Bool? = nil
     var phoneURL: URL? {
-        guard let phone = phoneNumber ?? item.phoneNumber else { return nil }
+        guard let phone = features?["phone"] ?? phoneNumber ?? item.phoneNumber else { return nil }
         let digits = phone.filter { "0123456789+*#".contains($0) }
         guard digits.count >= 3 else { return nil }
         return URL(string: "tel:\(digits)")
@@ -86,6 +90,7 @@ enum CitySearchArea {
 @MainActor
 final class CityPlacesSearch: ObservableObject {
     @Published private(set) var places: [CityPlace] = []
+    @Published private(set) var lastUpdated: Date?
     @Published private(set) var loading = false
     @Published private(set) var message: String?
     private var active: MKLocalSearch?
@@ -103,7 +108,9 @@ final class CityPlacesSearch: ObservableObject {
         "\(category.rawValue)|\(query.trimmingCharacters(in: .whitespacesAndNewlines))|\(shopFilter.rawValue)|\(region.center.latitude)|\(region.center.longitude)|\(region.span.latitudeDelta)|\(region.span.longitudeDelta)"
     }
     private func cache(_ places: [CityPlace], for key: String, complete: Bool) {
-        caches[key] = CachedSearch(places: places, savedAt: .now, complete: complete)
+        let date = Date()
+        caches[key] = CachedSearch(places: places, savedAt: date, complete: complete)
+        if visibleKey == key { lastUpdated = date }
         if caches.count > 16, let oldest = caches.min(by: { $0.value.savedAt < $1.value.savedAt })?.key { caches.removeValue(forKey: oldest) }
     }
     // Switch the visible snapshot synchronously. Never show the previous type's results while debouncing.
@@ -112,6 +119,7 @@ final class CityPlacesSearch: ObservableObject {
         let next = key(category: category, query: query, region: region, shopFilter: shopFilter)
         if visibleKey != next {
             places = caches[next]?.places ?? []
+            lastUpdated = caches[next]?.savedAt
             visibleKey = next
         }
         message = nil
@@ -131,7 +139,7 @@ final class CityPlacesSearch: ObservableObject {
         active?.cancel()
         active = nil
         loading = false
-        if clear { places = []; message = nil; visibleKey = nil }
+        if clear { lastUpdated = nil; places = []; message = nil; visibleKey = nil }
     }
 
     func search(category: EventCategory, query: String, region: MKCoordinateRegion, shopFilter: ShopFilter = .all, force: Bool = false) async {
@@ -381,5 +389,14 @@ enum HealthcareDirectory {
         let lhs = key(a.name), rhs = key(b.name)
         let brands = ["sopharmacy", "puls", "burgasmed", "umbal burgas", "sarce i mozak", "serdce i mozak"]
         return lhs == rhs || brands.contains { lhs.contains($0) && rhs.contains($0) }
+    }
+}
+
+extension SmartPlaceFilters {
+    func matches(_ place: CityPlace, at date: Date = .now) -> Bool {
+        (!openNow || place.availability(at: date) == .open) &&
+        (!freeOnly || place.price == 0) &&
+        (!wheelchairAccessible || place.wheelchairAccessible == true) &&
+        (!nonstopOnly || place.hasKnown24HourSchedule)
     }
 }

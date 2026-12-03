@@ -29,9 +29,14 @@ final class AppStore: ObservableObject {
     private var sharedPlacesGeneration = UUID()
     private var client: CloudClient?
     private var started = false
+    private var helpfulGeneration = UUID()
+    private var helpfulRevision = 0
+    @Published private(set) var pendingHelpfulReviews: Set<String> = []
 
     // Constructing the app's root state must not touch disk, SQLite, Keychain or networking.
-    init() {}
+    init(client: CloudClient? = nil, profile: UserProfile? = nil) {
+        self.client = client; self.profile = profile; self.configured = client != nil
+    }
     var canSave: Bool { profile != nil && client != nil && !busy }
     var isAdmin: Bool { profile?.isAdmin == true }
     var email: String { client?.session?.user.email ?? "" }
@@ -82,6 +87,7 @@ final class AppStore: ObservableObject {
             let candidate = try CloudClient(configuration: configuration)
             let _: [ToiletRow] = try await candidate.rest("toilets", query: [.init(name: "limit", value: "1")], as: [ToiletRow].self)
             try configuration.save()
+            resetHelpfulVotes()
             resetCityFavorites()
             sharedPlacesGeneration = UUID()
             sharedPlacesTask?.cancel(); sharedPlacesTask = nil
@@ -99,6 +105,7 @@ final class AppStore: ObservableObject {
     func authenticate(name: String, email: String, password: String, signup: Bool) async -> Bool {
         guard let client, !busy else { return false }
         busy = true; authMessage = nil; errorMessage = nil
+        resetHelpfulVotes()
         defer { busy = false }
         do {
             if signup {
@@ -140,6 +147,7 @@ final class AppStore: ObservableObject {
     }
     func confirmRegistration(code: String) async -> Bool {
         guard let client, let email = pendingConfirmationEmail, !busy else { return false }
+        resetHelpfulVotes()
         busy = true; errorMessage = nil
         defer { busy = false }
         do {
@@ -155,6 +163,7 @@ final class AppStore: ObservableObject {
     }
     func logout() async {
         guard let client, !busy else { return }
+        resetHelpfulVotes()
         busy = true
         defer { busy = false }
         do {
@@ -191,7 +200,7 @@ final class AppStore: ObservableObject {
         }
         profiles = people
         profile = people.first { $0.id == client.session?.user.id }
-        data = LocalData(reviews: reviews.map { row in var review = row.payload; review.authorID = row.author_id; return review },
+        data = LocalData(reviews: reviews.map { row in var review = row.payload; review.id = row.id; review.authorID = row.author_id; review.helpful = nil; return review },
                          reports: reports.map(\.payload), favoriteIDs: Set(favorites.map(\.toilet_id)))
         await activateCityFavorites(client)
     }
@@ -254,6 +263,9 @@ final class AppStore: ObservableObject {
             if editing && place.hours == nil && sharedPlaces.first(where: { $0.id == place.id })?.hours != nil {
                 body["hours"] = NSNull()
             }
+            if editing && place.features == nil && sharedPlaces.first(where: { $0.id == place.id })?.features != nil {
+                body["features"] = NSNull()
+            }
             if editing { body.removeValue(forKey: "id"); body.removeValue(forKey: "created_by") }
             let saved: [CommunityPlace] = try await client.rest("city_places", method: editing ? "PATCH" : "POST",
                 query: editing ? [.init(name: "id", value: "eq.\(place.id)")] : [],
@@ -265,6 +277,10 @@ final class AppStore: ObservableObject {
             sharedPlacesStatus = nil
             return nil
         } catch {
+            if let failure = error as? CloudError,
+               ["PGRST204", "42703"].contains(failure.code ?? ""), failure.message.localizedCaseInsensitiveContains("features") {
+                return "Допълнителните подробности още не са активирани на сървъра. Администраторът трябва да обнови настройката за местата. Въведеното остава тук — не затваряй формата."
+            }
             return "Мястото не е запазено. Провери връзката и опитай отново. Ако проблемът остане, свържи се с администратора."
         }
     }
@@ -442,12 +458,14 @@ final class AppStore: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            var review = value; review.authorID = userID
+            var review = value; review.authorID = userID; review.helpful = nil
             let row = ReviewRow(id: review.id, toilet_id: review.toiletID, author_id: userID, payload: review)
             let saved: [ReviewRow] = try await client.rest("reviews", method: "POST", query: [.init(name: "on_conflict", value: "toilet_id,author_id")], body: JSONEncoder().encode(row), prefer: "resolution=merge-duplicates,return=representation", as: [ReviewRow].self)
             guard let row = saved.first else { throw CloudError("Ревюто не е запазено.") }
             data.reviews.removeAll { $0.toiletID == review.toiletID && $0.authorID == userID }
             var published = row.payload
+            published.id = row.id
+            published.helpful = nil
             published.authorID = row.author_id
             data.reviews.append(published)
             return true
@@ -551,6 +569,48 @@ final class AppStore: ObservableObject {
 }
 
 // Restaurant contributions use separate shared records; toilet reviews stay intact.
+extension AppStore {
+    // UI captures this when a review page opens; changing accounts invalidates it,
+    // including signing back into the same account while a request is in flight.
+    var helpfulScope: String { "\(restaurantScope)|\(helpfulGeneration)" }
+    static func helpfulKey(kind: ReviewKind, reviewID: UUID) -> String { "\(kind.rawValue):\(reviewID.uuidString)" }
+    private func resetHelpfulVotes() {
+        helpfulGeneration = UUID(); helpfulRevision += 1; pendingHelpfulReviews = []
+        for index in data.reviews.indices { data.reviews[index].helpful = nil }
+    }
+    private func acceptHelpful(_ receipt: ReviewHelpfulStatus) {
+        guard receipt.kind == .toilet,
+              let index = data.reviews.firstIndex(where: { $0.id == receipt.reviewID }) else { return }
+        data.reviews[index].helpful = receipt
+    }
+    func loadReviewHelpful(kind: ReviewKind, reviewIDs: [UUID], scope: String) async throws -> [ReviewHelpfulStatus] {
+        guard scope == helpfulScope, let connection = client else { throw CancellationError() }
+        let revision = helpfulRevision
+        let receipts = try await connection.helpfulStatus(kind: kind, reviewIDs: reviewIDs)
+        try Task.checkCancellation()
+        guard scope == helpfulScope, connection === client else { throw CancellationError() }
+        // A read that overlapped a vote must not roll back that vote's receipt.
+        guard revision == helpfulRevision, pendingHelpfulReviews.isEmpty else { return [] }
+        receipts.forEach(acceptHelpful)
+        return receipts
+    }
+    func setReviewHelpful(kind: ReviewKind, reviewID: UUID, helpful: Bool, scope: String) async throws -> ReviewHelpfulStatus {
+        guard scope == helpfulScope, let connection = client else { throw CancellationError() }
+        guard canSave else { throw CloudError("Влез в профила си и изчакай текущото запазване.") }
+        let key = Self.helpfulKey(kind: kind, reviewID: reviewID)
+        guard !pendingHelpfulReviews.contains(key) else { throw CloudError("Гласът се запазва. Изчакай малко.") }
+        pendingHelpfulReviews.insert(key); helpfulRevision += 1
+        defer {
+            if scope == helpfulScope { pendingHelpfulReviews.remove(key); helpfulRevision += 1 }
+        }
+        let receipt = try await connection.setReviewHelpful(kind: kind, reviewID: reviewID, helpful: helpful)
+        try Task.checkCancellation()
+        guard scope == helpfulScope, connection === client else { throw CancellationError() }
+        acceptHelpful(receipt)
+        return receipt
+    }
+}
+
 extension AppStore {
     var restaurantScope: String {
         "\(client.map { String(describing: ObjectIdentifier($0)) } ?? "offline")|\(userID ?? "guest")"

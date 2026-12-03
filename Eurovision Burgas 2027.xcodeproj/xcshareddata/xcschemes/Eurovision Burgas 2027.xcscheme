@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "CB7FAE16F6AA6B12C280B0E1"
-               BuildableName = "FindMyToilet.app"
-               BlueprintName = "FindMyToilet"
-               ReferencedContainer = "container:FindMyToilet.xcodeproj">
+               BuildableName = "Eurovision Burgas 2027.app"
+               BlueprintName = "Eurovision Burgas 2027"
+               ReferencedContainer = "container:Eurovision Burgas 2027.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -33,9 +33,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "8266701F217A1B009BE1824A"
-               BuildableName = "FindMyToiletTests.xctest"
-               BlueprintName = "FindMyToiletTests"
-               ReferencedContainer = "container:FindMyToilet.xcodeproj">
+               BuildableName = "Eurovision Burgas 2027 Tests.xctest"
+               BlueprintName = "Eurovision Burgas 2027 Tests"
+               ReferencedContainer = "container:Eurovision Burgas 2027.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -55,9 +55,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CB7FAE16F6AA6B12C280B0E1"
-            BuildableName = "FindMyToilet.app"
-            BlueprintName = "FindMyToilet"
-            ReferencedContainer = "container:FindMyToilet.xcodeproj">
+            BuildableName = "Eurovision Burgas 2027.app"
+            BlueprintName = "Eurovision Burgas 2027"
+            ReferencedContainer = "container:Eurovision Burgas 2027.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -72,9 +72,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CB7FAE16F6AA6B12C280B0E1"
-            BuildableName = "FindMyToilet.app"
-            BlueprintName = "FindMyToilet"
-            ReferencedContainer = "container:FindMyToilet.xcodeproj">
+            BuildableName = "Eurovision Burgas 2027.app"
+            BlueprintName = "Eurovision Burgas 2027"
+            ReferencedContainer = "container:Eurovision Burgas 2027.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

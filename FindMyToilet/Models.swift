@@ -91,6 +91,11 @@ enum OpeningSchedule {
         return .closed
     }
     static var allDay: [OpeningInterval] { (1...7).map { .init(weekday: $0, opens: 0, closes: 1440) } }
+    static func closingSoonMinutes(_ hours: [OpeningInterval]?, at date: Date = .now) -> Int? {
+        guard isOpen(hours, at: date) == true else { return nil }
+        // Evaluate the union of intervals, including overnight/overlapping shifts and DST.
+        return (1...60).first { isOpen(hours, at: date.addingTimeInterval(Double($0 * 60))) == false }
+    }
     static func isAllDay(_ hours: [OpeningInterval]) -> Bool {
         (1...7).allSatisfy { day in hours.contains { $0.weekday == day && $0.opens == 0 && $0.closes == 1440 } }
     }
@@ -188,6 +193,59 @@ enum ReviewFeature: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct WalkingLeg {
+    let origin: CLLocationCoordinate2D
+    let destination: CLLocationCoordinate2D
+}
+
+enum WalkingRoutePlan {
+    // One optional stop, kept in order. A stop identical to either endpoint adds
+    // no extra leg. Invalid coordinates must never be sent to MapKit.
+    static func legs(from origin: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D,
+                     via waypoint: CLLocationCoordinate2D? = nil) -> [WalkingLeg]? {
+        guard CLLocationCoordinate2DIsValid(origin), CLLocationCoordinate2DIsValid(destination),
+              waypoint.map(CLLocationCoordinate2DIsValid) ?? true else { return nil }
+        func same(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool {
+            a.latitude == b.latitude && a.longitude == b.longitude
+        }
+        if let waypoint, !same(waypoint, origin), !same(waypoint, destination) {
+            return [.init(origin: origin, destination: waypoint), .init(origin: waypoint, destination: destination)]
+        }
+        return [.init(origin: origin, destination: destination)]
+    }
+}
+
+enum ReviewKind: String, Codable, CaseIterable {
+    case toilet, restaurant
+}
+
+// Server receipts, never an increment calculated by the phone. An explicit desired
+// state makes retrying a request safe after a lost response.
+struct ReviewHelpfulStatus: Codable, Hashable {
+    let reviewID: UUID
+    let kind: ReviewKind
+    let count: Int
+    let voted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case reviewID = "review_id", kind = "review_kind"
+        case count = "helpful_count", voted = "has_voted"
+    }
+    init(reviewID: UUID, kind: ReviewKind, count: Int, voted: Bool) {
+        self.reviewID = reviewID; self.kind = kind; self.count = max(0, count); self.voted = voted
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        reviewID = try values.decode(UUID.self, forKey: .reviewID)
+        kind = try values.decode(ReviewKind.self, forKey: .kind)
+        count = try values.decode(Int.self, forKey: .count)
+        voted = try values.decode(Bool.self, forKey: .voted)
+        guard count >= 0, !voted || count > 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .count, in: values, debugDescription: "Invalid helpful vote count")
+        }
+    }
+}
+
 struct Review: Identifiable, Codable {
     var id = UUID()
     let toiletID: String
@@ -198,6 +256,15 @@ struct Review: Identifiable, Codable {
     var authorID: String?
     // Missing keys mean not checked. Older reviews decode without observations.
     var observations: [String: Bool]?
+    // nil means not loaded (including legacy/offline data), not a confirmed zero.
+    var helpful: ReviewHelpfulStatus?
+    // A review author controls its payload. Votes must only come from the vote
+    // RPC, so neither decode nor persist helpful state inside that payload.
+    enum CodingKeys: String, CodingKey {
+        case id, toiletID, scores, comment, photos, updatedAt, authorID, observations
+    }
+    var helpfulCount: Int { helpful?.count ?? 0 }
+    var markedHelpful: Bool { helpful?.voted ?? false }
     var average: Double? {
         let values = scores.values.filter { (1...5).contains($0) }
         guard !values.isEmpty else { return nil }
@@ -288,5 +355,19 @@ extension RouteSelection {
     static func isRecentLocation(_ location: CLLocation, now: Date = Date()) -> Bool {
         CLLocationCoordinate2DIsValid(location.coordinate) && location.horizontalAccuracy >= 0 &&
         abs(location.timestamp.timeIntervalSince(now)) < 15
+    }
+}
+
+
+struct SmartPlaceFilters: Equatable {
+    var openNow = false
+    var freeOnly = false
+    var wheelchairAccessible = false
+    var nonstopOnly = false
+    func matches(_ toilet: Toilet, at date: Date = .now) -> Bool {
+        (!openNow || toilet.isOpen(at: date) == true) &&
+        (!freeOnly || toilet.price == 0) &&
+        (!wheelchairAccessible || toilet.amenities.contains(.wheelchair)) &&
+        (!nonstopOnly || toilet.hours.map { OpeningSchedule.isValid($0) && OpeningSchedule.isAllDay($0) } == true)
     }
 }

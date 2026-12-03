@@ -1405,3 +1405,508 @@ final class FuelAndHoursRegressionTests: XCTestCase {
         XCTAssertTrue(EventCategory.fuel.supportsNonstop); XCTAssertTrue(EventCategory.charging.supportsNonstop)
     }
 }
+
+final class VisitGuideFeatureTests: XCTestCase {
+    private func date(_ value: String) -> Date { ISO8601DateFormatter().date(from: value)! }
+    func testProgrammeKeepsOngoingThenFutureAndDropsFinished() {
+        let now = date("2027-05-01T17:00:00Z")
+        let old = VisitPlan(title: "Finished", startsAt: now.addingTimeInterval(-3600), endsAt: now)
+        let current = VisitPlan(title: "Now", startsAt: now.addingTimeInterval(-60), endsAt: now.addingTimeInterval(60))
+        let future = VisitPlan(title: "Next", startsAt: now.addingTimeInterval(120), endsAt: now.addingTimeInterval(3600))
+        XCTAssertEqual(VisitPlan.upcoming([future, old, current], at: now).map(\.title), ["Now", "Next"])
+    }
+    func testReminderUsesThirtyMinutesAndRejectsPastTrigger() {
+        let now = date("2027-05-01T17:00:00Z")
+        var plan = VisitPlan(title: "Show", startsAt: now.addingTimeInterval(3600), endsAt: now.addingTimeInterval(7200), reminder: true)
+        XCTAssertEqual(plan.reminderDate(after: now), now.addingTimeInterval(1800))
+        plan.startsAt = now.addingTimeInterval(1800)
+        XCTAssertNil(plan.reminderDate(after: now))
+        plan.reminder = false
+        XCTAssertNil(plan.reminderDate(after: now.addingTimeInterval(-3600)))
+    }
+    func testProgrammeValidation() {
+        var plan = VisitPlan(title: "   ")
+        XCTAssertFalse(plan.isValid)
+        plan.title = "Show"; plan.endsAt = plan.startsAt
+        XCTAssertFalse(plan.isValid)
+        plan.endsAt = plan.startsAt.addingTimeInterval(60)
+        XCTAssertTrue(plan.isValid)
+    }
+    @MainActor func testPersonalDataSurvivesRestartAndInvalidPlanIsNotSaved() {
+        let defaults = GuideMemoryDefaults()
+        defaults.set(true, forKey: "eventGuide.preparation.ticket")
+        let store = VisitGuideStore(defaults: defaults)
+        XCTAssertTrue(store.checklist[0].completed)
+        store.addChecklistItem("  Power bank  ")
+        let added = store.checklist.last!
+        store.toggle(added)
+        let plan = VisitPlan(title: "Meet friends")
+        XCTAssertTrue(store.save(plan))
+        XCTAssertFalse(store.save(VisitPlan()))
+        let restored = VisitGuideStore(defaults: defaults)
+        XCTAssertEqual(restored.plans, [plan])
+        XCTAssertEqual(restored.checklist.last?.title, "Power bank")
+        XCTAssertTrue(restored.checklist.last!.completed)
+        restored.remove(added); restored.remove(plan)
+        let again = VisitGuideStore(defaults: defaults)
+        XCTAssertTrue(again.plans.isEmpty)
+        XCTAssertFalse(again.checklist.contains { $0.id == added.id })
+    }
+    @MainActor func testPrivateNotesNeverLeakAcrossAccountOrServer() {
+        let defaults = GuideMemoryDefaults()
+        let store = VisitGuideStore(defaults: defaults)
+        store.activateMemos(server: "https://one.test", userID: "Alice")
+        store.saveMemo(.init(collection: "Evening", note: "Private"), for: "place")
+        store.activateMemos(server: "https://one.test", userID: "Bob")
+        XCTAssertTrue(store.memos.isEmpty)
+        store.activateMemos(server: "https://two.test", userID: "Alice")
+        XCTAssertTrue(store.memos.isEmpty)
+        store.activateMemos(server: "https://one.test", userID: nil)
+        store.saveMemo(.init(note: "Guest write"), for: "place")
+        XCTAssertTrue(store.memos.isEmpty)
+        store.activateMemos(server: "https://one.test", userID: "alice")
+        XCTAssertEqual(store.memos["place"]?.note, "Private")
+        store.saveMemo(.init(), for: "place")
+        XCTAssertTrue(store.memos.isEmpty)
+    }
+    func testWalkingEstimatesDoNotInventDistantOrInvalidWalkingRoutes() {
+        XCTAssertEqual(WalkingEstimate.minutes(metres: 150), 2)
+        XCTAssertNil(WalkingEstimate.minutes(metres: -1))
+        XCTAssertNil(WalkingEstimate.minutes(metres: .nan))
+        XCTAssertNil(WalkingEstimate.minutes(metres: 10001))
+        let now = Date()
+        let point = CLLocationCoordinate2D(latitude: 42.5, longitude: 27.47)
+        let old = CLLocation(coordinate: point, altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 10, timestamp: now.addingTimeInterval(-301))
+        XCTAssertNil(WalkingEstimate.distance(from: old, to: point, now: now))
+        let bad = CLLocation(coordinate: point, altitude: 0, horizontalAccuracy: -1, verticalAccuracy: 10, timestamp: now)
+        XCTAssertNil(WalkingEstimate.distance(from: bad, to: point, now: now))
+    }
+    func testCategoryFieldsRejectUnsafeLinksAndWrongCategory() {
+        XCTAssertTrue(PlaceFeatures.isValid(["menu":"https://example.com/menu", "cuisine":"Българска"], category: .restaurants))
+        XCTAssertFalse(PlaceFeatures.isValid(["menu":"javascript:alert(1)"], category: .restaurants))
+        XCTAssertFalse(PlaceFeatures.isValid(["menu":"https://example.com"], category: .atms))
+        XCTAssertFalse(PlaceFeatures.isValid(["phone":String(repeating: "1", count: 201)], category: .pharmacies))
+        XCTAssertFalse(PlaceFeatures.isValid(["role":"admin"], category: .restaurants))
+        XCTAssertFalse(PlaceFeatures.isValid(["cuisine":"  "], category: .restaurants))
+        XCTAssertEqual(PlaceFeatures.normalized(["phone":" 123 ", "menu":"https://example.com", "services":" "], category: .pharmacies), ["phone":"123"])
+    }
+    func testEveryCityCategoryHasUsefulFields() {
+        for category in CommunityPlace.categories { XCTAssertFalse(PlaceFeature.fields(for: category).isEmpty, category.rawValue) }
+        XCTAssertTrue(PlaceFeature.fields(for: .charging).contains(.connectors))
+        XCTAssertTrue(PlaceFeature.fields(for: .transport).contains(.routes))
+        XCTAssertTrue(PlaceFeature.fields(for: .hospitals).contains(.languages))
+    }
+    func testOldPlaceAndFavoriteJSONStillDecodesWithoutFeatures() throws {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: 42.5, longitude: 27.47)))
+        item.name = "A place"
+        let favorite = SavedCityPlace(place: CityPlace(item: item, category: .restaurants))
+        let data = try JSONEncoder().encode(favorite)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("features"))
+        XCTAssertNil(try JSONDecoder().decode(SavedCityPlace.self, from: data).features)
+        let shared = CommunityPlace(id: UUID().uuidString, created_by: UUID().uuidString, category: .restaurants, name: "Place", address: "", latitude: 42.5, longitude: 27.47, website: nil, notes: "", is_nonstop: nil)
+        XCTAssertNil(try JSONDecoder().decode(CommunityPlace.self, from: JSONEncoder().encode(shared)).features)
+    }
+    func testFeaturesSurviveSavedPlaceRoundTripAndPhoneAction() throws {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: 42.5, longitude: 27.47)))
+        item.name = "Cafe"
+        let place = CityPlace(item: item, category: .restaurants, features: ["menu":"https://example.com/menu", "phone":"+359 123 456"])
+        let saved = try JSONDecoder().decode(SavedCityPlace.self, from: JSONEncoder().encode(SavedCityPlace(place: place)))
+        XCTAssertTrue(saved.isValid)
+        XCTAssertEqual(saved.place.features?["menu"], "https://example.com/menu")
+        XCTAssertEqual(saved.place.phoneURL?.absoluteString, "tel:+359123456")
+    }
+    func testClosingSoonHandlesOvernightOverlapsAndAllDay() {
+        // Monday 23:45 in Sofia, shift closes Tuesday 00:15.
+        let night = date("2026-11-16T21:45:00Z")
+        let overnight = [OpeningInterval(weekday: 2, opens: 22 * 60, closes: 15)]
+        XCTAssertEqual(OpeningSchedule.closingSoonMinutes(overnight, at: night), 30)
+        XCTAssertNil(OpeningSchedule.closingSoonMinutes(OpeningSchedule.allDay, at: night))
+        XCTAssertNil(OpeningSchedule.closingSoonMinutes(nil, at: night))
+        XCTAssertNil(OpeningSchedule.closingSoonMinutes([], at: night))
+        let overlapping = overnight + [OpeningInterval(weekday: 3, opens: 0, closes: 180)]
+        XCTAssertNil(OpeningSchedule.closingSoonMinutes(overlapping, at: night))
+    }
+    @MainActor func testProgrammeLimitAndEditsAtLimit() {
+        let store = VisitGuideStore(defaults: GuideMemoryDefaults())
+        for i in 0..<50 { XCTAssertTrue(store.save(VisitPlan(title: "Event \(i)"))) }
+        XCTAssertFalse(store.save(VisitPlan(title: "Too many")))
+        var edited = store.plans[0]; edited.title = "Updated"
+        XCTAssertTrue(store.save(edited))
+        XCTAssertEqual(store.plans.count, 50)
+    }
+}
+
+private final class GuideMemoryDefaults: UserDefaults {
+    private var storage: [String: Any] = [:]
+    override func data(forKey key: String) -> Data? { storage[key] as? Data }
+    override func bool(forKey key: String) -> Bool { storage[key] as? Bool ?? false }
+    override func set(_ value: Any?, forKey key: String) { storage[key] = value }
+}
+
+final class HelpfulReviewRegressionTests: XCTestCase {
+    private let reviewID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    private let userID = "22222222-2222-4222-8222-222222222222"
+    private func status(kind: ReviewKind = .restaurant, count: Int = 1, voted: Bool = true) -> ReviewHelpfulStatus {
+        .init(reviewID: reviewID, kind: kind, count: count, voted: voted)
+    }
+    @MainActor private func client(signedIn: Bool = true,
+        transport: @escaping (URLRequest) async throws -> (Data, URLResponse)) throws -> CloudClient {
+        try CloudClient(configuration: .init(url: "https://example.supabase.co", publicKey: "sb_publishable_test"),
+            session: signedIn ? .init(accessToken: "test-token", refreshToken: "test-refresh", expiresAt: .distantFuture,
+                                     user: .init(id: userID, email: nil)) : nil, transport: transport)
+    }
+    private func response(_ request: URLRequest, _ rows: [ReviewHelpfulStatus]) throws -> (Data, URLResponse) {
+        (try JSONEncoder().encode(rows), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+    func testLegacyReviewHasUnknownHelpfulState() throws {
+        let bytes = Data(#"{"id":"11111111-1111-4111-8111-111111111111","toiletID":"test","scores":{"cleanliness":4},"comment":"","photos":[],"updatedAt":0}"#.utf8)
+        let review = try JSONDecoder().decode(Review.self, from: bytes)
+        XCTAssertNil(review.helpful); XCTAssertEqual(review.helpfulCount, 0); XCTAssertFalse(review.markedHelpful)
+    }
+    func testReviewPayloadCannotForgeOrPersistHelpfulVotes() throws {
+        var review = Review(toiletID: "test", scores: ["cleanliness": 4], comment: "", photos: [])
+        review.helpful = status(kind: .toilet)
+        let encoded = try JSONEncoder().encode(review)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(object["helpful"])
+        object["helpful"] = ["helpful_count": -100, "has_voted": true]
+        let decoded = try JSONDecoder().decode(Review.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(decoded.helpful)
+        XCTAssertEqual(decoded.comment, review.comment)
+    }
+    func testLegacyRestaurantReviewHasUnknownHelpfulState() throws {
+        let bytes = Data(#"{"id":"11111111-1111-4111-8111-111111111111","place_id":"place","author_id":"author","rating":4,"comment":"","updated_at":"2026-11-13"}"#.utf8)
+        let review = try JSONDecoder().decode(RestaurantReview.self, from: bytes)
+        XCTAssertNil(review.helpful); XCTAssertEqual(review.helpfulCount, 0); XCTAssertFalse(review.markedHelpful)
+    }
+    func testHelpfulReceiptRoundTripAndInvalidCounts() throws {
+        XCTAssertEqual(try JSONDecoder().decode(ReviewHelpfulStatus.self, from: JSONEncoder().encode(status())), status())
+        for (count, voted) in [(-1, false), (0, true)] {
+            let json: [String: Any] = ["review_id": reviewID.uuidString, "review_kind": "toilet", "helpful_count": count, "has_voted": voted]
+            XCTAssertThrowsError(try JSONDecoder().decode(ReviewHelpfulStatus.self, from: JSONSerialization.data(withJSONObject: json)))
+        }
+    }
+    @MainActor func testRestaurantReceiptIsIdempotentAndRejectsWrongKind() async {
+        let feed = RestaurantFeed()
+        let review = RestaurantReview(id: reviewID, place_id: "place", author_id: "author", rating: 4, comment: "", updated_at: "now")
+        await feed.load { _, _ in RestaurantSnapshot(review_count: 1, photo_count: 0, average_rating: 4, reviews: [review], photos: [], my_review: nil) }
+        feed.applyHelpful(status()); feed.applyHelpful(status())
+        XCTAssertEqual(feed.reviews.first?.helpfulCount, 1)
+        feed.applyHelpful(status(kind: .toilet, count: 9))
+        XCTAssertEqual(feed.reviews.first?.helpfulCount, 1)
+        feed.applyHelpful(status(count: 0, voted: false))
+        XCTAssertFalse(feed.reviews.first!.markedHelpful)
+        feed.reset(); feed.applyHelpful(status())
+        XCTAssertTrue(feed.reviews.isEmpty)
+    }
+    @MainActor func testRetrySendsDesiredStateAndNoVoterIdentity() async throws {
+        var bodies: [Data] = []
+        let cloud = try client { request in
+            XCTAssertEqual(request.url?.path, "/rest/v1/rpc/set_review_helpful")
+            XCTAssertEqual(request.httpMethod, "POST")
+            bodies.append(request.httpBody!)
+            return try self.response(request, [self.status()])
+        }
+        for _ in 0..<2 { _ = try await cloud.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: true) }
+        let first = try XCTUnwrap(JSONSerialization.jsonObject(with: bodies[0]) as? [String: Any])
+        let second = try XCTUnwrap(JSONSerialization.jsonObject(with: bodies[1]) as? [String: Any])
+        XCTAssertEqual(first["p_helpful"] as? Bool, true)
+        XCTAssertEqual(first["p_review_id"] as? String, second["p_review_id"] as? String)
+        XCTAssertEqual(Set(first.keys), ["p_kind", "p_review_id", "p_helpful"])
+    }
+    @MainActor func testGuestCanReadButCannotVoteAndBatchIsBounded() async throws {
+        var calls = 0
+        let cloud = try client(signedIn: false) { request in
+            calls += 1
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+            XCTAssertEqual((body["p_review_ids"] as? [String])?.count, 1)
+            return try self.response(request, [self.status(count: 0, voted: false)])
+        }
+        let empty = try await cloud.helpfulStatus(kind: .restaurant, reviewIDs: [])
+        XCTAssertTrue(empty.isEmpty)
+        _ = try await cloud.helpfulStatus(kind: .restaurant, reviewIDs: [reviewID, reviewID])
+        do { _ = try await cloud.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: true); XCTFail("Guest voted") } catch { }
+        do { _ = try await cloud.helpfulStatus(kind: .restaurant, reviewIDs: (0..<101).map { _ in UUID() }); XCTFail("Oversized batch") } catch { }
+        XCTAssertEqual(calls, 1)
+    }
+    @MainActor func testWrongReceiptIsRejected() async throws {
+        let cloud = try client { request in try self.response(request, [self.status(kind: .toilet)]) }
+        do { _ = try await cloud.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: true); XCTFail("Wrong kind accepted") } catch { }
+        do { _ = try await cloud.helpfulStatus(kind: .restaurant, reviewIDs: [reviewID]); XCTFail("Wrong kind accepted") } catch { }
+    }
+    @MainActor func testStorePreventsOverlappingVoteAndClearsPendingOnFailure() async throws {
+        let started = expectation(description: "Vote pending")
+        var pending: CheckedContinuation<(Data, URLResponse), Error>?
+        var calls = 0
+        let cloud = try client { _ in
+            calls += 1
+            return try await withCheckedThrowingContinuation { pending = $0; started.fulfill() }
+        }
+        let store = AppStore(client: cloud, profile: .init(id: userID, display_name: "Test", role: "user"))
+        let scope = store.helpfulScope
+        let task = Task { try await store.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: true, scope: scope) }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(store.pendingHelpfulReviews.count, 1)
+        do { _ = try await store.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: false, scope: scope); XCTFail("Concurrent write") } catch { }
+        XCTAssertEqual(calls, 1)
+        pending?.resume(throwing: URLError(.notConnectedToInternet))
+        do { _ = try await task.value; XCTFail("Offline request succeeded") } catch { }
+        XCTAssertTrue(store.pendingHelpfulReviews.isEmpty)
+    }
+    @MainActor func testStoreRejectsReceiptAfterAuthenticationScopeChanges() async throws {
+        let started = expectation(description: "Vote pending")
+        var pending: CheckedContinuation<(Data, URLResponse), Error>?
+        var held: URLRequest?
+        let cloud = try client { request in
+            if request.url?.path == "/auth/v1/token" { throw URLError(.notConnectedToInternet) }
+            held = request
+            return try await withCheckedThrowingContinuation { pending = $0; started.fulfill() }
+        }
+        let store = AppStore(client: cloud, profile: .init(id: userID, display_name: "Test", role: "user"))
+        let scope = store.helpfulScope
+        let task = Task { try await store.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: true, scope: scope) }
+        await fulfillment(of: [started], timeout: 2)
+        _ = await store.authenticate(name: "", email: "test@example.com", password: "test", signup: false)
+        XCTAssertNotEqual(store.helpfulScope, scope)
+        pending?.resume(returning: try response(held!, [status()]))
+        do { _ = try await task.value; XCTFail("Old receipt accepted") } catch is CancellationError { } catch { XCTFail("\(error)") }
+        XCTAssertTrue(store.pendingHelpfulReviews.isEmpty)
+    }
+    @MainActor func testOldReadCannotOverwriteNewVoteReceipt() async throws {
+        let started = expectation(description: "Read pending")
+        var pending: CheckedContinuation<(Data, URLResponse), Error>?
+        var held: URLRequest?
+        let cloud = try client { request in
+            if request.url!.path.hasSuffix("review_helpful_status") {
+                held = request
+                return try await withCheckedThrowingContinuation { pending = $0; started.fulfill() }
+            }
+            return try self.response(request, [self.status()])
+        }
+        let store = AppStore(client: cloud, profile: .init(id: userID, display_name: "Test", role: "user"))
+        let scope = store.helpfulScope
+        let task = Task { try await store.loadReviewHelpful(kind: .restaurant, reviewIDs: [reviewID], scope: scope) }
+        await fulfillment(of: [started], timeout: 2)
+        _ = try await store.setReviewHelpful(kind: .restaurant, reviewID: reviewID, helpful: true, scope: scope)
+        pending?.resume(returning: try response(held!, [status(count: 0, voted: false)]))
+        let result = try await task.value
+        XCTAssertTrue(result.isEmpty)
+    }
+}
+
+final class WaypointRegressionTests: XCTestCase {
+    private let origin = CLLocationCoordinate2D(latitude: 42.50, longitude: 27.47)
+    private let stop = CLLocationCoordinate2D(latitude: 42.51, longitude: 27.48)
+    private let destination = CLLocationCoordinate2D(latitude: 42.52, longitude: 27.49)
+    func testWaypointPlanPreservesOrderAndOptionalSingleLeg() throws {
+        let legs = try XCTUnwrap(WalkingRoutePlan.legs(from: origin, to: destination, via: stop))
+        XCTAssertEqual(legs.count, 2)
+        XCTAssertEqual(legs[0].origin.latitude, origin.latitude)
+        XCTAssertEqual(legs[0].destination.longitude, stop.longitude)
+        XCTAssertEqual(legs[1].origin.longitude, stop.longitude)
+        XCTAssertEqual(legs[1].destination.latitude, destination.latitude)
+        XCTAssertEqual(WalkingRoutePlan.legs(from: origin, to: destination)?.count, 1)
+    }
+    func testDuplicateEndpointsAndInvalidWaypoints() {
+        for endpoint in [origin, destination] { XCTAssertEqual(WalkingRoutePlan.legs(from: origin, to: destination, via: endpoint)?.count, 1) }
+        for invalid in [CLLocationCoordinate2D(latitude: 91, longitude: 0), .init(latitude: .nan, longitude: 0), .init(latitude: 0, longitude: .infinity)] {
+            XCTAssertNil(WalkingRoutePlan.legs(from: origin, to: destination, via: invalid))
+            XCTAssertNil(WalkingRoutePlan.legs(from: invalid, to: destination))
+            XCTAssertNil(WalkingRoutePlan.legs(from: origin, to: invalid))
+        }
+    }
+    @MainActor func testTwoLegSuccessAndReset() async {
+        let first = MeasuredTestRoute(metres: 120, seconds: 90), second = MeasuredTestRoute(metres: 250, seconds: 180)
+        var calls = 0
+        let model = WalkingRoute { _ in calls += 1; return [calls == 1 ? first : second] }
+        await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets, via: stop)
+        XCTAssertEqual(calls, 2); XCTAssertEqual(model.legs.count, 2)
+        XCTAssertTrue(model.legs[0] === first); XCTAssertTrue(model.legs[1] === second)
+        XCTAssertTrue(model.route === first)
+        XCTAssertEqual(model.totalDistance, first.distance + second.distance)
+        XCTAssertEqual(model.totalExpectedTravelTime, first.expectedTravelTime + second.expectedTravelTime)
+        XCTAssertFalse(model.loading); XCTAssertNil(model.error)
+        model.reset(); XCTAssertTrue(model.legs.isEmpty); XCTAssertNil(model.waypoint); XCTAssertNil(model.route)
+    }
+    @MainActor func testFailedSecondLegNeverPublishesPartialTrip() async {
+        var calls = 0
+        let model = WalkingRoute { _ in calls += 1; return calls == 1 ? [MKRoute()] : [] }
+        await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets, via: stop)
+        XCTAssertEqual(calls, 2); XCTAssertTrue(model.legs.isEmpty); XCTAssertNil(model.route)
+        XCTAssertNotNil(model.error); XCTAssertFalse(model.loading)
+    }
+    @MainActor func testInvalidWaypointMakesNoDirectionsRequest() async {
+        var calls = 0
+        let model = WalkingRoute { _ in calls += 1; return [] }
+        await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets, via: .init(latitude: 100, longitude: 0))
+        XCTAssertEqual(calls, 0); XCTAssertFalse(model.loading); XCTAssertNotNil(model.error)
+    }
+    @MainActor func testCancelledSecondLegCannotReplaceNewSingleLeg() async {
+        let started = expectation(description: "Second leg")
+        var pending: CheckedContinuation<[MKRoute], Error>?
+        var calls = 0
+        let replacement = MKRoute()
+        let model = WalkingRoute { _ in
+            calls += 1
+            if calls == 2 { return try await withCheckedThrowingContinuation { pending = $0; started.fulfill() } }
+            return [replacement]
+        }
+        let task = Task { await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets, via: stop) }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(model.legs.isEmpty)
+        await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets)
+        pending?.resume(returning: [MKRoute()]); await task.value
+        XCTAssertEqual(model.legs.count, 1); XCTAssertTrue(model.route === replacement); XCTAssertNil(model.waypoint)
+    }
+    @MainActor func testCancellingParentTaskStopsPendingRouteWithoutTimeoutError() async {
+        let started = expectation(description: "Request started")
+        let stopped = expectation(description: "Cancellation stops loading")
+        var pending: CheckedContinuation<[MKRoute], Error>?
+        let model = WalkingRoute { _ in
+            try await withCheckedThrowingContinuation { pending = $0; started.fulfill() }
+        }
+        let task = Task { await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets, via: stop) }
+        await fulfillment(of: [started], timeout: 2)
+        let observation = model.$loading.dropFirst().filter { !$0 }.sink { _ in stopped.fulfill() }
+        task.cancel()
+        await fulfillment(of: [stopped], timeout: 2)
+        observation.cancel()
+        pending?.resume(returning: [MKRoute()]); await task.value
+        XCTAssertFalse(model.loading); XCTAssertNil(model.error); XCTAssertTrue(model.legs.isEmpty)
+    }
+    @MainActor func testSecondLegTimeoutRejectsLateResult() async {
+        let started = expectation(description: "Second leg")
+        var pending: CheckedContinuation<[MKRoute], Error>?
+        var calls = 0
+        let model = WalkingRoute(timeoutNanoseconds: 100_000_000) { _ in
+            calls += 1
+            if calls == 2 { return try await withCheckedThrowingContinuation { pending = $0; started.fulfill() } }
+            return [MKRoute()]
+        }
+        let task = Task { await model.calculate(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude), destinations: DemoData.toilets, via: stop) }
+        await fulfillment(of: [started], timeout: 2)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        XCTAssertFalse(model.loading); XCTAssertNotNil(model.error)
+        pending?.resume(returning: [MKRoute()]); await task.value
+        XCTAssertTrue(model.legs.isEmpty); XCTAssertNil(model.route)
+    }
+}
+
+final class AppLanguageRegressionTests: XCTestCase {
+    func testLanguagePreferenceNormalizationAndFallback() {
+        XCTAssertEqual(AppLanguage(preference: " en-US "), .en)
+        XCTAssertEqual(AppLanguage(preference: "BG_bg"), .bg)
+        for input in [nil, "", "de", "invalid"] { XCTAssertEqual(AppLanguage(preference: input), .bg) }
+    }
+    func testEveryLabelAndCategoryHasBothLanguages() {
+        for language in AppLanguage.allCases {
+            for label in AppLanguage.Label.allCases { XCTAssertFalse(language.text(label).isEmpty) }
+            for category in EventCategory.allCases { XCTAssertFalse(language.categoryTitle(category).isEmpty) }
+        }
+        XCTAssertEqual(AppLanguage.bg.text(.helpful), "Полезно")
+        XCTAssertEqual(AppLanguage.en.text(.helpful), "Helpful")
+        XCTAssertEqual(AppLanguage.bg.categoryTitle(.restaurants), "Хапване")
+        XCTAssertEqual(AppLanguage.en.categoryTitle(.restaurants), "Restaurants")
+    }
+    func testLegacyCategoryAndHealthGrouping() {
+        for language in AppLanguage.allCases {
+            XCTAssertEqual(language.categoryTitle(.convenience), language.categoryTitle(.shopping))
+            XCTAssertEqual(language.categoryTitle(.pharmacies, grouped: true), language.text(.health))
+            XCTAssertNotEqual(language.categoryTitle(.pharmacies), language.categoryTitle(.hospitals))
+        }
+    }
+    func testLanguageRoundTripAndLocale() throws {
+        for language in AppLanguage.allCases {
+            XCTAssertEqual(try JSONDecoder().decode(AppLanguage.self, from: JSONEncoder().encode(language)), language)
+        }
+        XCTAssertEqual(AppLanguage.en.locale.identifier, "en")
+    }
+}
+
+private final class MeasuredTestRoute: MKRoute {
+    private let metres: CLLocationDistance
+    private let seconds: TimeInterval
+    init(metres: CLLocationDistance, seconds: TimeInterval) { self.metres = metres; self.seconds = seconds; super.init() }
+    override var distance: CLLocationDistance { metres }
+    override var expectedTravelTime: TimeInterval { seconds }
+}
+
+final class RoadmapLogicTests: XCTestCase {
+    func testPlanOverlapExcludesSelfAndTouchingBoundaries() {
+        let start = Date(timeIntervalSince1970: 10000)
+        let a = VisitPlan(title: "A", startsAt: start, endsAt: start.addingTimeInterval(100))
+        let b = VisitPlan(title: "B", startsAt: start.addingTimeInterval(50), endsAt: start.addingTimeInterval(150))
+        let c = VisitPlan(title: "C", startsAt: a.endsAt, endsAt: start.addingTimeInterval(200))
+        XCTAssertEqual(a.conflicts(in: [a,b,c]).map(\.id), [b.id])
+        XCTAssertEqual(b.conflicts(in: [a]).count, 1)
+        var invalid = b; invalid.endsAt = invalid.startsAt
+        XCTAssertTrue(a.conflicts(in: [invalid]).isEmpty)
+    }
+    @MainActor func testCalendarEscapesFoldsAndOmitsPastPlans() {
+        let store = VisitGuideStore(defaults: GuideMemoryDefaults())
+        let now = Date(timeIntervalSince1970: 10000)
+        XCTAssertTrue(store.save(VisitPlan(title: String(repeating: "Б", count: 80) + ",;\nX", venue: "A\\B", startsAt: now, endsAt: now.addingTimeInterval(100))))
+        XCTAssertTrue(store.save(VisitPlan(title: "PAST", startsAt: now.addingTimeInterval(-100), endsAt: now)))
+        let text = store.calendarICS(at: now)
+        XCTAssertTrue(text.hasPrefix("BEGIN:VCALENDAR\r\n"))
+        XCTAssertTrue(text.hasSuffix("END:VCALENDAR\r\n"))
+        XCTAssertFalse(text.contains("PAST"))
+        XCTAssertTrue(text.contains("\\,\\;\\nX"))
+        XCTAssertTrue(text.contains("LOCATION:A\\\\B"))
+        XCTAssertTrue(text.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
+        XCTAssertEqual(text, store.calendarICS(at: now))
+    }
+    func testGreedyCollectionOrderAndInvalidPoints() {
+        let origin = CLLocationCoordinate2D(latitude: 42.5, longitude: 27.47)
+        let points = [CLLocationCoordinate2D(latitude: 42.53, longitude: 27.47), .init(latitude: 42.51, longitude: 27.47), .init(latitude: 100, longitude: 0), .init(latitude: 42.52, longitude: 27.47)]
+        XCTAssertEqual(WalkingEstimate.collectionOrder(points, from: origin, coordinate: { $0 }).map(\.latitude), [42.51,42.52,42.53])
+        XCTAssertTrue(WalkingEstimate.collectionOrder(points, from: points[2], coordinate: { $0 }).isEmpty)
+    }
+    func testCombinedToiletFiltersRequireEvidence() {
+        let t = Toilet(id: "x", name: "Test", address: "Test", latitude: 42.5, longitude: 27.47, kind: "Test", price: 0, currency: "EUR", amenities: [.wheelchair], hours: OpeningSchedule.allDay, accessNote: "", isDemo: false, verifiedAt: nil)
+        let filters = SmartPlaceFilters(openNow: true, freeOnly: true, wheelchairAccessible: true, nonstopOnly: true)
+        XCTAssertTrue(filters.matches(t))
+        let unknown = Toilet(id: "y", name: "Test", address: "Test", latitude: 42.5, longitude: 27.47, kind: "Test", price: nil, currency: "EUR", amenities: [], hours: nil, accessNote: "", isDemo: false, verifiedAt: nil)
+        XCTAssertFalse(filters.matches(unknown))
+        XCTAssertTrue(SmartPlaceFilters().matches(unknown))
+    }
+    func testCityFiltersDoNotInferFreeFromATMOr24HoursFromName() {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: 42.5, longitude: 27.47)))
+        item.name = "24/7 ATM"
+        var place = CityPlace(item: item, category: .atms)
+        let filters = SmartPlaceFilters(openNow: true, freeOnly: true, wheelchairAccessible: true, nonstopOnly: true)
+        XCTAssertFalse(filters.matches(place))
+        place.isNonstop = true; place.price = 0; place.wheelchairAccessible = true
+        XCTAssertTrue(filters.matches(place))
+        place.hours = []
+        XCTAssertFalse(filters.matches(place))
+    }
+    @MainActor func testSearchFreshnessTracksSuccessfulSnapshotAndClear() async {
+        let search = CityPlacesSearch { _ in [] }
+        XCTAssertNil(search.lastUpdated)
+        await search.search(category: .atms, query: "test", region: CitySearchArea.burgas)
+        let saved = search.lastUpdated
+        XCTAssertNotNil(saved)
+        search.prepare(category: .atms, query: "test", region: CitySearchArea.burgas)
+        XCTAssertEqual(saved, search.lastUpdated)
+        search.prepare(category: .shopping, query: "different", region: CitySearchArea.burgas)
+        XCTAssertNil(search.lastUpdated)
+        search.cancel(clear: true); XCTAssertNil(search.lastUpdated)
+    }
+    @MainActor func testTransitFailureDoesNotClaimFreshness() async {
+        let transit = BurgasTransitStore()
+        XCTAssertNil(transit.lastUpdated)
+        await transit.run(scope: "test", stops: { throw URLError(.notConnectedToInternet) }, live: { nil })
+        XCTAssertNil(transit.lastUpdated)
+    }
+    @MainActor func testToiletStopoverAndCombinedSteps() async {
+        var calls = 0
+        let route = WalkingRoute { _ in calls += 1; return [MKRoute()] }
+        let stop = DemoData.toilets[0]
+        await route.calculate(from: CLLocation(latitude: 42.48, longitude: 27.47), destinations: [DemoData.toilets[1]], stopover: stop)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(route.stopover?.id, stop.id)
+        XCTAssertEqual(route.steps.count, route.legs.flatMap(\.steps).count)
+        route.reset(); XCTAssertNil(route.stopover)
+    }
+}

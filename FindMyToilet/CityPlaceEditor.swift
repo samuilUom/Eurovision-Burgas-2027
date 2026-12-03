@@ -11,6 +11,7 @@ struct CityPlaceEditor: View {
     @State private var address: String
     @State private var website: String
     @State private var notes: String
+    @State private var features: [String: String]
     @State private var hours: [OpeningInterval]?
     @State private var camera: MapCameraPosition
     @State private var center: CLLocationCoordinate2D
@@ -27,6 +28,7 @@ struct CityPlaceEditor: View {
         _address = State(initialValue: existing?.address ?? "")
         _website = State(initialValue: existing?.website ?? "")
         _notes = State(initialValue: existing?.notes ?? "")
+        _features = State(initialValue: existing?.features ?? [:])
         _hours = State(initialValue: existing?.hours ?? (existing?.is_nonstop == true ? OpeningSchedule.allDay : nil))
         let initial = existing.map { MKCoordinateRegion(center: $0.coordinate, span: .init(latitudeDelta: 0.008, longitudeDelta: 0.008)) } ?? region
         _center = State(initialValue: initial.center)
@@ -67,6 +69,7 @@ struct CityPlaceEditor: View {
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }.padding(18).appCard()
+                    PlaceFeaturesEditor(category: category, values: $features)
                     if category != .transport {
                         CommunityHoursEditor(hours: $hours).padding(18).appCard()
                     }
@@ -106,7 +109,8 @@ struct CityPlaceEditor: View {
                                   latitude: selected.latitude, longitude: selected.longitude,
                                   website: cleanURL.isEmpty ? nil : cleanURL, notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
                                   is_nonstop: category.supportsNonstop ? hours.map { OpeningSchedule.isAllDay($0) } : nil,
-                                  hours: category == .transport ? nil : hours)
+                                  hours: category == .transport ? nil : hours,
+                                  features: PlaceFeatures.normalized(features, category: category).isEmpty ? nil : PlaceFeatures.normalized(features, category: category))
         if let problem = value.validationMessage { message = problem; return }
         saving = true
         message = await store.saveCityPlace(value, editing: existing != nil)
